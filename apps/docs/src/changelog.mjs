@@ -16,6 +16,25 @@
 /** @type {readonly ChangelogEntry[]} */
 export const changelog = [
   {
+    date: '2026-11-29',
+    title:
+      'Image rows the table does not hold skip per-row upserts and triggers',
+    body: 'The web client copied every image chunk through a version-guarded upsert, and a built-in FTS5 projection filled from triggers row by row; on Windows browsers a 36,746-row codes image took 2.4 s of writing and an 87,267-row relations image 3.4 s with commits. A chunk whose rows the table holds none of now copies with plain inserts, the built-in projections take its rows in three set statements, and on a table that held no row at the start of the image a large chunk builds its non-unique indexes after the copy, all inside the chunk’s transaction. With the renderer slowed tenfold and every flush held 30 ms longer, a 39,806-row codes image imports in 2.2 s against 3.0 s and an 87,267-row relations image in 2.4 s against 3.1 s. Chunk sizes, commits and the first committed rows stay as before.',
+    links: [{ href: '/concepts-bootstrap/#the-segment', label: 'The segment' }],
+  },
+  {
+    date: '2026-11-29',
+    title: 'Stored images state a table’s extent without a scope-index count',
+    body: 'A fresh bootstrap counted every table’s rows on the scope index for its extent, even when stored range images served the whole table; with three variables per unit the count read every variable’s range and took a median of 266 ms per pull on a production server. At the start of a table the server now reads a bound, the fewest scope-index entries of any filter variable, capped one past a rows page. A table past the bound states its extent from the row counts of the stored images it serves plus the rows tail after them, and the pull reuses those lookups when it serves the images. A table within the bound arrives as rows with no store lookup, as before. A table without stored images is counted as before. A custom `ServerStorage` implements the new `boundScopedRows` method.',
+    links: [
+      {
+        href: '/concepts-bootstrap/#publishing-images-from-another-host',
+        label: 'Publishing images from another host',
+      },
+      { href: '/server-storage-reference/', label: 'Server storage reference' },
+    ],
+  },
+  {
     date: '2026-11-27',
     title: 'Segment bytes keep a web round alive',
     body: 'The web client’s round bound in `syncUntilIdle` restarted on applied rows and socket chunks, and not on the bytes of a segment download. A browser on a link of about 270 KB/s downloading a 27 to 36 MB catalogue image received 16.4 MB and was cut at 60 s with `sync.idle_timeout`, then downloaded the image again from the start. Every `onProgress` report of a segment download now restarts the bound; a download that receives nothing for `timeoutMs` still fails the round.',

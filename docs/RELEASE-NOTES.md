@@ -1,5 +1,85 @@
 # Syncular release notes
 
+## 0.110.0 release notes
+
+**Stored images state a table's extent without a scope-index count
+(SYNCULAR-IMAGE-PULL-ROW-COUNT-001).** A fresh bootstrap counted each
+table's rows on the row-scope index for `UNIT_EXTENT` before its first
+frame, also for a table that stored images served whole. For a unit of three
+exact variables the count chose its seek variable in up to five probe rounds
+and then grouped every variable's range by row; a production server on
+PostgreSQL spent a median of 266 ms and up to 2,559 ms per pull on these
+statements. At the start of a table the server now reads the pair's bound:
+the fewest row-scope entries any filter variable holds, counted up to one
+past a rows page (one statement for all tables of a pull on PostgreSQL). A
+table past the bound states its extent from the `rowCount` of the stored
+images it serves and the rows tail after them, read before the first frame
+and served from those reads. A table within the bound starts on rows with no
+store lookup, and its first page states its extent when the section serves
+it; one a later section serves is counted, so its rows are read once. A
+table past one rows page without stored images, and a table off the image
+lane, is counted as before. `UNIT_EXTENT` stays exact. On PostgreSQL 17 a
+cold pull of a unit with 65,000 rows in seven range images and a rows tail
+ran 16 statements in 83 ms in its first section, a count and four probe
+rounds among them; it runs 12 in 12 ms on a storage whose `scanRows` seeks
+the release, and 16 in 21 ms on `PostgresServerStorage`, whose rows tail
+scan keeps its four probe rounds. A unit of 24 small tables runs 111
+statements across its sections, as on 0.109.5. A table that a later section
+serves repeats its image lookups there, and a filter of several variables
+that each hold more than one rows page of entries, while fewer rows match all
+of them, costs one lookup that misses. SPEC §4.7 and §5.3 state the rules
+with a DECISION note. Tests: `packages/server/test/image-publishing.test.ts`
+(a pull served from published images states its extent without counting the
+scope index, which counts the two tables on 0.109.5 and none now; a fresh pin
+counts the small tables its first section does not serve without reading
+their rows; a fresh pin walks the stored image of a table its first section
+does not serve), `packages/server/test/bootstrap.test.ts` (the extent of a
+table on the sqlite lane equals its scope-index count in every layout; a cold
+build counts the table once and builds its range images; a filter variable
+within one rows page spares the lookup of a wider table), and the storage
+contract (boundScopedRows caps the fewest entries of any filter variable).
+The Rust authority serves inline rows only and has no image lane; its count
+is unchanged.
+
+**Image rows the table does not hold skip per-row upserts and triggers
+(SYNCULAR-WINDOWS-SQLITE-IMPORT-001).** The TypeScript client copied every
+SQLite image chunk through the version-guarded upsert, filled built-in FTS5
+projections from triggers one row at a time and maintained every index row by
+row. On Windows 10 browsers a 36,746-row codes image took 2,391 ms of writing
+and 586 ms of commits, and an 87,267-row relations image 2,151 ms and
+1,240 ms. A chunk whose rows the table holds none of, and that replays no
+local write, now copies with plain inserts; the table's built-in FTS5
+projections take its rows in three set statements after the copy, their
+insert triggers dropped and recreated in the same transaction; and when the
+table held no row at the start of the image, a chunk with at least as many
+rows as the table builds the non-unique declared indexes after the copy.
+Unique indexes check every row as before. A chunk that holds any key of the
+table takes the upsert as before. On `bench/src/image-range-lane.ts --diego
+--small-rows` with the renderer slowed tenfold and every flush held 30 ms
+longer, a 39,806-row codes image imports in 2,171 to 2,262 ms against 3,002
+to 3,092 ms, an 87,267-row relations image in 2,366 to 2,373 ms against 3,107
+to 3,209 ms, and the whole import in 8.7 to 9.3 s against 11.0 to 11.3 s.
+FTS5 tokenizing (about 600 ms) and one durable commit (300 to 400 ms) per
+codes image remain. Chunk sizes, commit counts and the first committed chunk
+are unchanged. SPEC §5.3 states the rule with a DECISION note. Tests:
+`packages/web-client/test/indexes.test.ts` (a first page into an empty table
+copies with plain inserts and rebuilds only its non-unique index; a chunk that
+holds a key of the table takes the upsert), both failing on 0.109.5, and (a
+chunk cut mid-copy leaves the committed prefix whole after a reopen, and the
+import resumes), plus `packages/web-client/test/fts.test.ts` (an image into
+an empty table with integer keys fills the projection by set statements).
+
+No public Rust item changes.
+
+**Upgrading.** A custom `ServerStorage` implements
+`boundScopedRows(partition, { table, scopeFilter, limit })`. It returns the
+fewest row-scope entries any variable of `scopeFilter` holds for its values,
+counted up to `limit` (0 when a variable holds none or has no values), so it
+never exceeds `limit` and never falls below `min(countScopedRows(...),
+limit)`. It reads the scope index only, at most `limit` entries per variable.
+`PostgresServerStorage`, `SqliteServerStorage` and `D1ServerStorage`
+implement it, and a subclass of one of them inherits it. Nothing else to do.
+
 ## 0.109.5 release notes
 
 The TypeScript client's `syncUntilIdle` round bound restarted when the round
