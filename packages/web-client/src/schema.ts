@@ -319,6 +319,14 @@ export function stripSyncColumns(rows: SqlRow[]): SqlRow[] {
   });
 }
 
+/** The CREATE INDEX statement of a declared index (§7.4.3). */
+export function createIndexSql(
+  table: CompiledClientTable,
+  index: ClientIndexSpec,
+): string {
+  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${quoteIdent(index.name)} ON ${quoteIdent(table.name)}(${index.columns.map(quoteIdent).join(', ')})`;
+}
+
 export function hasUniqueIndex(table: CompiledClientTable): boolean {
   return table.indexes.some((index) => index.unique);
 }
@@ -486,9 +494,7 @@ function reconcileLocalIndexes(
       )
         continue;
       db.exec(`DROP INDEX IF EXISTS ${quoteIdent(index.name)}`);
-      db.exec(
-        `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${quoteIdent(index.name)} ON ${quoteIdent(table.name)}(${index.columns.map(quoteIdent).join(', ')})`,
-      );
+      db.exec(createIndexSql(table, index));
     }
     if (table.indexes.length)
       record[table.name] = table.indexes.map((index) => index.name).sort();

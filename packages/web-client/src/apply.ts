@@ -1,4 +1,4 @@
-import { hasUniqueIndex } from './schema';
+import { createIndexSql, hasUniqueIndex } from './schema';
 import {
   chainsOn,
   listOutbox,
@@ -641,6 +641,7 @@ export async function applySqliteSegment(
     const version = quoteIdent(SYNC_VERSION_COLUMN);
     const insertNames = [...names, version];
     const primaryKey = quoteIdent(table.primaryKey);
+    const target = quoteIdent(table.name);
     const updates = insertNames
       .filter((name) => name !== primaryKey)
       .map((name) => `${name}=excluded.${name}`)
@@ -662,11 +663,10 @@ export async function applySqliteSegment(
       return [boundary, predicates.join(' AND ') || 'true', params] as const;
     };
     const resumed = options.appliedRows ?? 0;
-    let [boundary, where, params] = range(
-      resumed ? range(undefined, resumed)[0] : undefined,
-      1024,
-    );
+    let from = resumed ? range(undefined, resumed)[0] : undefined;
+    let [boundary, where, params] = range(from, 1024);
     let applied = resumed;
+    let empty = false;
     // §5.3: the first chunk of a table's first page holds 1,024 rows and the
     // next one the size the table's chunks reached before (65,536 rows when
     // none did); a later range image starts at that size. A later chunk holds
@@ -708,6 +708,23 @@ export async function applySqliteSegment(
         restoreFailedBases(db, schema, scope);
         if (clear)
           deleteScopedRows(db, table, options.effective, options.owners());
+        // §5.3: a chunk none of whose keys the table holds copies with plain
+        // inserts and fills built-in projections by set statements. On a
+        // table empty at the image's start, a later chunk at least as large as
+        // the table builds its non-unique indexes after the copy.
+        const [, span, spanParams] = range(from, size);
+        const held = db.query(
+          `SELECT EXISTS(SELECT 1 FROM ${target})AS a,EXISTS(SELECT 1 FROM ${source} AS image WHERE ${span} AND EXISTS(SELECT 1 FROM ${target} WHERE ${primaryKey}=image.${primaryKey}))AS k`,
+          spanParams,
+        )[0]!;
+        if (applied === resumed) empty = !held.a;
+        const plain = !replay && !held.k;
+        const rebuilt =
+          plain && empty && applied && size >= applied
+            ? table.indexes.filter((index) => !index.unique)
+            : [];
+        for (const index of rebuilt)
+          db.exec(`DROP INDEX ${quoteIdent(index.name)}`);
         const kept = new Set<string>();
         const skipped = new Set<string>();
         const landing = rows.filter((row) =>
@@ -720,32 +737,44 @@ export async function applySqliteSegment(
             skipped,
           ),
         );
-        for (;;) {
-          db.exec(
-            `INSERT INTO ${quoteIdent(table.name)}(${insertNames.join(', ')})SELECT ${names.join(', ')}, "_syncular_version" FROM ${source} AS image WHERE ${where} AND NOT EXISTS(SELECT 1 FROM ${quoteIdent(table.name)} AS held WHERE held.${primaryKey}=image.${primaryKey} AND held.${version}>=image._syncular_version) ON CONFLICT(${primaryKey})DO UPDATE SET ${updates}`,
-            params,
-          );
-          const copied = Number(
-            db.query(
-              `SELECT count(*)AS n FROM ${source} WHERE ${where}`,
+        const copy = () => {
+          for (;;) {
+            db.exec(
+              `INSERT INTO ${target}(${insertNames.join(', ')})SELECT ${names.join(', ')}, "_syncular_version" FROM ${source} AS image WHERE ${where}${plain ? '' : ` AND NOT EXISTS(SELECT 1 FROM ${target} AS held WHERE held.${primaryKey}=image.${primaryKey} AND held.${version}>=image._syncular_version) ON CONFLICT(${primaryKey})DO UPDATE SET ${updates}`}`,
               params,
-            )[0]?.n,
+            );
+            const copied = Number(
+              db.query(
+                `SELECT count(*)AS n FROM ${source} WHERE ${where}`,
+                params,
+              )[0]?.n,
+            );
+            applied += copied;
+            chunk += copied;
+            options.onProgress?.(applied);
+            if (
+              replay ||
+              chunk >= size ||
+              boundary === undefined ||
+              applied === count
+            )
+              break;
+            [boundary, where, params] = range(
+              boundary,
+              Math.min(1024, size - chunk),
+            );
+          }
+        };
+        if (plain && schema.projections)
+          schema.projections.copy(
+            db,
+            table.name,
+            `SELECT ${primaryKey} FROM ${source} WHERE ${span}`,
+            spanParams,
+            copy,
           );
-          applied += copied;
-          chunk += copied;
-          options.onProgress?.(applied);
-          if (
-            replay ||
-            chunk >= size ||
-            boundary === undefined ||
-            applied === count
-          )
-            break;
-          [boundary, where, params] = range(
-            boundary,
-            Math.min(1024, size - chunk),
-          );
-        }
+        else copy();
+        for (const index of rebuilt) db.exec(createIndexSql(table, index));
         retainedBaseWrite(
           db,
           table,
@@ -788,6 +817,7 @@ export async function applySqliteSegment(
             ),
           );
       options.chunkRows?.set(table.name, size);
+      from = boundary;
       [boundary, where, params] = range(boundary, Math.min(1024, size));
     }
     if (applied !== count)

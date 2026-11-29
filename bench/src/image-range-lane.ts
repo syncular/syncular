@@ -19,6 +19,8 @@
  * memory, like a private window), and `--max-pages` limits the image ranges per
  * unit and round. `firstUnitMs` is when the first unit finished, `readLagMs` how
  * late a 50 ms timer in the worker ran during the import.
+ * `--small-rows` sizes the rows like a web app's production images (39,806
+ * codes per 32 MiB image, all 87,267 relations in one).
  * `--browser` picks Chromium (default) or Firefox. `--cpu-throttle` slows
  * the renderer processes by that factor (persistent Chromium only). `--sync-delay-ms` holds every VFS `xSync` (a
  * `FileSystemSyncAccessHandle.flush()`) that long on top of its own time, the
@@ -67,6 +69,7 @@ const { values } = parseArgs({
     ephemeral: { type: 'boolean', default: false },
     fts: { type: 'boolean', default: false },
     diego: { type: 'boolean', default: false },
+    'small-rows': { type: 'boolean', default: false },
     units: { type: 'string', default: '1' },
     'max-image-mib': { type: 'string' },
     'max-pages': { type: 'string' },
@@ -144,7 +147,7 @@ for (let x = 0; x < codeRows; x++)
       String(x).padStart(10, '0'),
       `Code ${x} title text`,
       `Description ${x} ${'d'.repeat(200)}`,
-      't'.repeat(1_750),
+      't'.repeat(values['small-rows'] ? 450 : 1_750),
       x % 3 !== 0,
     ]),
   });
@@ -163,7 +166,7 @@ for (let x = 0; x < relationRows; x++) {
       codeId(((x * 13) % 67_302) % 4294967296),
       `note ${x}`,
       x % 17,
-      'm'.repeat(700),
+      'm'.repeat(values['small-rows'] ? 150 : 700),
     ]),
   });
 }
@@ -419,6 +422,7 @@ console.log(
       ephemeral: values.ephemeral,
       fts: values.fts,
       diego: values.diego,
+      smallRows: values['small-rows'],
       maxSnapshotPages: values['max-pages'],
       scale,
       date: new Date().toISOString(),

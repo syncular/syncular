@@ -73,6 +73,19 @@ export interface ProjectionStore {
     hasTable(name: string): boolean;
     table(name: string): void;
   }): void;
+  /**
+   * Runs `copy`, which inserts the rows of `table` that `keys` selects and
+   * the table did not hold, without the insert triggers of the table's
+   * built-in projections, then fills those projections from the rows by set
+   * statements (§5.3).
+   */
+  copy(
+    db: ClientDatabase,
+    table: string,
+    keys: string,
+    params: readonly SqlValue[],
+    copy: () => void,
+  ): void;
 }
 
 type Projection = {
@@ -140,6 +153,49 @@ export function compileLocalProjections(
         )
           batch.table(name);
       }
+    },
+    copy: (db, table, keys, params, copy) => {
+      const filled = [...projections.values()].filter(
+        ({ builtin, source }) => builtin && source.name === table,
+      );
+      // The insert triggers come back from their stored SQL in the same
+      // transaction, so a reader never sees a row without its entry.
+      const triggers = db.query(
+        `SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN (SELECT value FROM json_each(?))`,
+        [
+          JSON.stringify(
+            filled.flatMap(({ spec }) =>
+              ['bi', 'ai'].map(
+                (suffix) => `_syncular_project_${spec.name}_${suffix}`,
+              ),
+            ),
+          ),
+        ],
+      );
+      for (const { name } of triggers)
+        db.exec(`DROP TRIGGER ${quoteIdent(String(name))}`);
+      copy();
+      for (const projection of filled) {
+        const sql = projectionSql(projection);
+        // A new identity id is the highest one plus one, so the copied rows
+        // hold every id above `last`.
+        const last = db.query(
+          `SELECT coalesce(max(id),0) AS n FROM ${sql.identity}`,
+        )[0]!.n!;
+        db.exec(
+          `INSERT INTO ${sql.identity}(source_id) SELECT CAST(${sql.pk} AS TEXT) FROM (${keys})`,
+          params,
+        );
+        db.exec(
+          `INSERT INTO ${sql.content}(rowid,${sql.fields}) SELECT i.id,i.source_id,${projection.spec.columns.map((column) => `s.${quoteIdent(column.source!)}`).join(',')} FROM ${sql.identity} AS i JOIN ${sql.from} ON s.${sql.pk}=i.source_id WHERE i.id>?`,
+          [last],
+        );
+        db.exec(
+          `INSERT INTO ${sql.relation}(rowid,${sql.fields}) SELECT rowid,${sql.fields} FROM ${sql.content} WHERE rowid>?`,
+          [last],
+        );
+      }
+      for (const { sql } of triggers) db.exec(String(sql));
     },
   };
 }

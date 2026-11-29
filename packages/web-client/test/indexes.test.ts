@@ -27,6 +27,9 @@ import {
   type RowColumn,
 } from '@syncular/core';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   applySqliteSegment,
   upsertLocalRow,
@@ -1125,4 +1128,203 @@ test('image and rows payloads report their import cost; the next payload starts 
     await client.close();
     database.close();
   }
+});
+
+describe('an image chunk whose keys the table does not hold (§5.3)', () => {
+  const compiled = compileClientSchema(
+    {
+      ...SCHEMA,
+      tables: SCHEMA.tables.map((table) => ({
+        ...table,
+        localProjections: [
+          {
+            name: 'tasks_fts',
+            generation: '1',
+            columns: [
+              { name: 'title', declaredType: 'string', source: 'title' },
+            ],
+            fts: { tokenize: 'unicode61', columns: ['title'] },
+          },
+        ],
+      })),
+    },
+    compileLocalProjections,
+  );
+  const table = compiled.tables.get('tasks')!;
+  const rows = (to: number, version: number) =>
+    `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<${to}) SELECT printf('%05d',x),'p1','searchable '||x||CASE WHEN x%3=0 THEN ' meniscus' ELSE '' END,${version} FROM n`;
+  const image = (version: number) => {
+    const file = new Database(':memory:');
+    try {
+      file.exec(
+        'CREATE TABLE tasks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, _syncular_version INTEGER NOT NULL)',
+      );
+      file.exec(`INSERT INTO tasks ${rows(2050, version)}`);
+      file.exec(
+        'CREATE TABLE _syncular_segment(format INTEGER, "table" TEXT, "schemaVersion" INTEGER, "asOfCommitSeq" INTEGER, "scopeDigest" TEXT, "rowCount" INTEGER)',
+      );
+      file.exec(
+        "INSERT INTO _syncular_segment VALUES (1,'tasks',1,7,'digest',2050)",
+      );
+      return new Uint8Array(file.serialize());
+    } finally {
+      file.close();
+    }
+  };
+  const descriptor = {
+    table: 'tasks',
+    rowCount: 2050,
+    asOfCommitSeq: 7,
+    scopeDigest: 'digest',
+  };
+  class SpyDatabase extends BunClientDatabase {
+    statements: string[] = [];
+    override exec(sql: string, params: readonly SqlValue[] = []): void {
+      this.statements.push(sql);
+      super.exec(sql, params);
+    }
+  }
+  /** Rows, indexes and triggers of `tasks`, projection counts and search hits. */
+  const state = (db: BunClientDatabase) => ({
+    rows: db.query(
+      'SELECT id, project_id, title, _sync_version FROM tasks ORDER BY id',
+    ),
+    schema: db.query(
+      "SELECT type, name, sql FROM sqlite_master WHERE tbl_name='tasks' ORDER BY type, name",
+    ),
+    counts: db.query(
+      'SELECT (SELECT count(*) FROM _syncular_fts_tasks_fts) AS identity, (SELECT count(*) FROM _syncular_projection_tasks_fts) AS content, (SELECT count(*) FROM tasks_fts_docsize) AS docsize',
+    ),
+    hits: ['searchable', 'meniscus', 'held', '"searchable 15"'].map((query) =>
+      db.query(
+        'SELECT _syncular_source_id AS id, round(rank, 9) AS rank FROM tasks_fts WHERE tasks_fts MATCH ? ORDER BY rank, id',
+        [query],
+      ),
+    ),
+  });
+  /** The same rows written one statement at a time with live triggers. */
+  const reference = (prepare: (db: BunClientDatabase) => void, sql: string) => {
+    const db = new BunClientDatabase();
+    ensureLocalSchema(db, compiled);
+    prepare(db);
+    db.exec(sql);
+    return db;
+  };
+  const copies = (db: SpyDatabase) =>
+    db.statements.filter((sql) => sql.startsWith('INSERT INTO "tasks"'));
+
+  test('a first page into an empty table copies with plain inserts and rebuilds only its non-unique index', async () => {
+    const db = new SpyDatabase();
+    const expected = reference(
+      () => {},
+      `INSERT INTO tasks(id,project_id,title,_sync_version) ${rows(2050, 1)}`,
+    );
+    try {
+      ensureLocalSchema(db, compiled);
+      db.statements = [];
+      await applySqliteSegment(db, compiled, table, image(1), descriptor, {
+        clearFirst: true,
+        effective: { project_id: ['p1'] },
+        owners: () => [],
+      });
+      expect(copies(db).map((sql) => sql.includes('ON CONFLICT'))).toEqual([
+        false,
+        false,
+        false,
+      ]);
+      expect(
+        db.statements.filter((sql) => sql.startsWith('DROP INDEX')),
+      ).toEqual(['DROP INDEX "idx_tasks_project"']);
+      expect(state(db)).toEqual(state(expected));
+    } finally {
+      db.close();
+      expected.close();
+    }
+  });
+
+  test('a chunk that holds a key of the table takes the upsert', async () => {
+    const db = new SpyDatabase();
+    const held = (target: BunClientDatabase) =>
+      target.exec(
+        "INSERT INTO tasks(id,project_id,title,_sync_version) VALUES ('01500','p2','held title',1)",
+      );
+    const expected = reference(
+      held,
+      `INSERT INTO tasks(id,project_id,title,_sync_version) ${rows(2050, 2)} WHERE true ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, title=excluded.title, _sync_version=excluded._sync_version`,
+    );
+    try {
+      ensureLocalSchema(db, compiled);
+      held(db);
+      db.statements = [];
+      await applySqliteSegment(db, compiled, table, image(2), descriptor, {
+        clearFirst: true,
+        effective: { project_id: ['p1'] },
+        owners: () => [],
+      });
+      // The first chunk holds rows 1 to 1,024; the second holds 01500.
+      expect(copies(db).map((sql) => sql.includes('ON CONFLICT'))).toEqual([
+        false,
+        true,
+        true,
+      ]);
+      expect(
+        db.statements.filter((sql) => sql.startsWith('DROP INDEX')),
+      ).toEqual([]);
+      expect(state(db)).toEqual(state(expected));
+    } finally {
+      db.close();
+      expected.close();
+    }
+  });
+
+  test('a chunk cut mid-copy leaves the committed prefix whole after a reopen, and the import resumes', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'syncular-image-cut-'));
+    const path = join(directory, 'replica.db');
+    const prefix = reference(
+      () => {},
+      `INSERT INTO tasks(id,project_id,title,_sync_version) ${rows(1024, 1)}`,
+    );
+    const whole = reference(
+      () => {},
+      `INSERT INTO tasks(id,project_id,title,_sync_version) ${rows(2050, 1)}`,
+    );
+    try {
+      let db = new BunClientDatabase(path);
+      ensureLocalSchema(db, compiled);
+      db.exec(
+        "CREATE TRIGGER cut_import BEFORE INSERT ON tasks WHEN (SELECT count(*) FROM tasks)>=1500 BEGIN SELECT RAISE(ABORT,'cut'); END",
+      );
+      const recorded: number[] = [];
+      const options = {
+        clearFirst: true,
+        effective: { project_id: ['p1'] },
+        owners: () => [],
+        onChunk: (applied: number) => recorded.push(applied),
+      };
+      await expect(
+        applySqliteSegment(db, compiled, table, image(1), descriptor, options),
+      ).rejects.toThrow('cut');
+      expect(recorded).toEqual([1024]);
+      db.close();
+      db = new BunClientDatabase(path);
+      try {
+        db.exec('DROP TRIGGER cut_import');
+        expect(state(db)).toEqual(state(prefix));
+        ensureLocalSchema(db, compiled);
+        expect(
+          await applySqliteSegment(db, compiled, table, image(1), descriptor, {
+            ...options,
+            appliedRows: 1024,
+          }),
+        ).toBe(1026);
+        expect(state(db)).toEqual(state(whole));
+      } finally {
+        db.close();
+      }
+    } finally {
+      prefix.close();
+      whole.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -145,6 +145,71 @@ describe('built-in FTS5 projections', () => {
     }
   });
 
+  test('an image into an empty table with integer keys fills the projection by set statements', async () => {
+    const schema = compile({
+      version: 1,
+      tables: [
+        {
+          ...SCHEMA.tables[0]!,
+          columns: [
+            { name: 'id', type: 'integer', nullable: false },
+            ...SCHEMA.tables[0]!.columns.slice(1),
+          ],
+        },
+      ],
+    });
+    const db = new BunClientDatabase();
+    const file = new Database(':memory:');
+    try {
+      ensureLocalSchema(db, schema);
+      file.exec(`
+        CREATE TABLE catalogue_codes (id INTEGER PRIMARY KEY, release_id TEXT NOT NULL,
+          code TEXT NOT NULL, title TEXT NOT NULL, _syncular_version INTEGER NOT NULL);
+        CREATE TABLE _syncular_segment (format INTEGER NOT NULL, "table" TEXT NOT NULL,
+          "schemaVersion" INTEGER NOT NULL, "asOfCommitSeq" INTEGER NOT NULL,
+          "scopeDigest" TEXT NOT NULL, "rowCount" INTEGER NOT NULL);
+        INSERT INTO _syncular_segment VALUES (1, 'catalogue_codes', 1, 7, 'digest', 3);
+        INSERT INTO catalogue_codes VALUES (7, 'r1', 'A7', 'Cholera', 1),
+          (40, 'r1', 'B40', 'Typhoid', 1), (300, 'r1', 'C300', 'Typhoid fever', 1);
+      `);
+      await applySqliteSegment(
+        db,
+        schema,
+        schema.tables.get('catalogue_codes')!,
+        new Uint8Array(file.serialize()),
+        {
+          table: 'catalogue_codes',
+          rowCount: 3,
+          asOfCommitSeq: 7,
+          scopeDigest: 'digest',
+        },
+        {
+          clearFirst: true,
+          effective: { release_id: ['r1'] },
+          owners: () => [],
+        },
+      );
+      expect(search(db, 'typhoid')).toEqual(['40', '300']);
+      expect(
+        db.query(
+          'SELECT i.source_id, c.code FROM _syncular_fts_catalogue_codes_fts i JOIN _syncular_projection_catalogue_codes_fts c ON c.rowid=i.id ORDER BY i.id',
+        ),
+      ).toEqual([
+        { source_id: '7', code: 'A7' },
+        { source_id: '40', code: 'B40' },
+        { source_id: '300', code: 'C300' },
+      ]);
+      // The insert triggers are back: a later local insert is findable.
+      db.exec(
+        "INSERT INTO catalogue_codes VALUES (5,'r1','D5','Typhoid vaccine',1)",
+      );
+      expect(search(db, 'typhoid')).toEqual(['5', '40', '300']);
+    } finally {
+      file.close();
+      db.close();
+    }
+  });
+
   test('the projection stores external content and an open rebuilds it on a count mismatch', () => {
     const db = new BunClientDatabase();
     try {

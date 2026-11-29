@@ -3302,7 +3302,16 @@ committed prefix, which a retry at the same position continues (§5.6, §7.8). A
 image row whose primary key the client already holds at the same or a newer
 `server_version` does not reach the table write; the copy filters it out
 instead of a conditional upsert, so the client-local FTS projection guards
-(§2.4) run only for rows that land. Empty images still apply a required
+(§2.4) run only for rows that land. The TypeScript client checks each chunk
+against the table in the chunk's transaction: a chunk whose rows' primary keys
+the table holds none of, and that replays no local write, copies with plain
+inserts, and the built-in FTS projections (§2.4) of the table take its rows
+by set statements after the copy, their insert triggers dropped before it and
+recreated after it in the same transaction. When the table held no row at the
+start of the image, a later chunk with at least as many rows as the table
+holds also drops the table's non-unique declared indexes before the copy and
+creates them after it in the same transaction; unique indexes check every
+row as before. Empty images still apply a required
 first-page clear. NULL
 primary keys MUST NOT be skipped by statement or chunk boundaries, and the
 applied row count MUST equal the descriptor before a unit's checkpoint can
@@ -3502,6 +3511,49 @@ FTS5 `rebuild` after the load took 65.0 s, including 1.1 s of rebuild that
 holds every read, and a search during the load found no row of the copied
 images; filling the projection by set statements instead of the triggers
 took 65.3 s.
+
+DECISION (2026-11-29): a chunk of rows the table does not hold skips the
+per-row upsert and the FTS5 triggers, and on a table that was empty the
+per-row index maintenance. A web app's first loads on Windows 10 browsers
+(Firefox 160, Chrome 158 and Edge 158 on 0.109.5) spent 2.0 to 5.7 times
+longer in the image import than macOS and iOS: a 36,746-row codes image took
+2,391 ms of writing and 586 ms of commits, an 87,267-row relations image
+2,151 ms and 1,240 ms in three commits, at 250 to 450 ms per commit.
+`bench/src/image-range-lane.ts --diego --small-rows` reproduces that cost on
+an Apple M5 Pro in Chromium with the renderer slowed tenfold
+(`--cpu-throttle 10`) and every flush held 30 ms longer, with 39,806 and
+27,496 codes in two range images and 87,267 relations in one. Write plus
+commit per image, two runs before and two after:
+
+- first codes image: 3,002 and 3,092 ms before, 2,262 and 2,171 ms after;
+- second codes image: 2,079 and 2,180 ms before, 1,544 and 1,547 ms after;
+- relations image: 3,107 and 3,209 ms before, 2,366 and 2,373 ms after;
+- whole import: 11.3 and 11.0 s before, 9.3 and 8.7 s after.
+
+Over seven release units, where every later unit's first page lands in a
+codes table that holds rows, the import took 16.3 and 15.7 s against 17.7 and
+17.1 s, and a later codes image 929 to 1,129 ms against 1,037 to 1,234 ms.
+Chunk sizes, commit counts and the first committed codes chunk (2.2 and 1.7 s)
+stay as before. In this configuration the FTS5 projection takes about 55 % of
+a codes image's write time, against 13 % in the 2026-11-25 configuration,
+which is bound by VFS calls; the set statements save about half of it, the
+trigger work per row. Measured alone, plain inserts saved 7 to 10 % on the
+relations image and nothing on codes, dropping and creating the indexes
+around the last chunk of an image cost the relations image 22 to 33 % more,
+and a larger FTS5 `hashsize` changed nothing. The triggers and indexes come
+back inside the chunk's transaction, so a reader never sees a row without its
+index or projection entry, and a cut chunk rolls back whole with them; the
+2026-11-25 load with dropped triggers left the copied rows unsearchable until
+a 1.1 s rebuild. Applying the whole first page of an empty table in one
+transaction saved one more commit (300 to 400 ms here; codes 1,751 and
+1,854 ms, relations 1,642 and 1,650 ms), but it moved the first committed
+codes chunk from 1.7 to 2.3 s to 3.1 to 3.6 s, made a cancel wait up to one
+image and reverses the 2026-11-12 and 2026-11-25 first-chunk decisions, so the
+1,024-row first chunk stays. What remains of a codes image is FTS5
+tokenizing (about 600 ms) and one durable commit (300 to 400 ms of four
+flushes); the replica keeps `DELETE` journaling with `synchronous=FULL`. The
+Rust client copies row by row through its version-guarded upsert and keeps
+that path.
 
 A client whose replica lives in OPFS creates a new database with 64 KiB pages:
 the TypeScript client in `openPersistentWasmDatabase`, the Rust client when it
