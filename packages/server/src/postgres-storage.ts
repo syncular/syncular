@@ -3553,6 +3553,27 @@ FOR EACH ROW EXECUTE FUNCTION syncular_writer_fence()`,
     return row === undefined ? 0 : asNumber(row.n);
   }
 
+  async boundScopedRows(
+    partition: string,
+    query: Pick<RowScanQuery, 'table' | 'scopeFilter'> & {
+      readonly limit: number;
+    },
+  ): Promise<number> {
+    // The bounds of concurrent bootstraps leave as one statement.
+    const counts = await Promise.all(
+      Object.entries(query.scopeFilter).map(async ([name, vals]) => {
+        const [row] = await this.#batchedPage<{ n: unknown }>(
+          'scanProbe',
+          scanProbeSql('postgres'),
+          partition,
+          { tbl: query.table, var: name, vals, lim: query.limit },
+        );
+        return row === undefined ? 0 : asNumber(row.n);
+      }),
+    );
+    return Math.min(query.limit, ...counts);
+  }
+
   async scanRows(partition: string, query: RowScanQuery): Promise<StoredRow[]> {
     const variable = await this.#scanVariable(partition, query);
     if (variable === undefined) return [];

@@ -452,7 +452,13 @@ interface TableStart {
     readonly scopePin: number;
     readonly stored: SegmentRecord | undefined;
   };
+  /** On a fresh pin's sqlite lane: the pair's §4.7 extent. */
+  readonly rows?: number;
+  /** The image-lane positions after the start the extent's walk read. */
+  readonly ahead?: ReadonlyMap<string | null, ImagePosition>;
 }
+
+type ImagePosition = Awaited<ReturnType<typeof imageLanePosition>>;
 
 async function readTableStart(
   ctx: SyncRequestContext,
@@ -465,55 +471,98 @@ async function readTableStart(
   maxSeq: number,
   horizonSeq: number,
   logEpoch: string,
-  count: Promise<number> | undefined,
+  fresh: boolean,
 ): Promise<TableStart> {
+  const query = { table: pair.table.name, scopeFilter: pair.effective };
+  const count = () => ctx.storage.countScopedRows(ctx.partition, query);
   const scan = () =>
     ctx.storage.scanRows(ctx.partition, {
-      table: pair.table.name,
-      scopeFilter: pair.effective,
+      ...query,
       afterRowId: startRowCursor,
       limit: limits.limitSnapshotRows + 1,
     });
   if (!sqliteLaneEligible(limits, pair.table, startRowCursor, imageLane)) {
     return { firstPage: await scan() };
   }
+  // §5.3: a filter variable holding at most one rows page of row-scope
+  // entries bounds the table to one rows page, which no stored image
+  // matches, so the table starts on the rows lane without a lookup.
+  if (
+    startRowCursor === null &&
+    (await ctx.storage.boundScopedRows(ctx.partition, {
+      ...query,
+      limit: limits.limitSnapshotRows + 1,
+    })) <= limits.limitSnapshotRows
+  ) {
+    const firstPage = await scan();
+    if (!fresh) return { firstPage };
+    return {
+      firstPage,
+      rows:
+        firstPage.length <= limits.limitSnapshotRows
+          ? firstPage.length
+          : await count(),
+    };
+  }
   // §4.7: a sqlite-lane table pins at the newest commit carrying all of the
   // unit's values (never below the table's horizon, never above
   // maxCommitSeq), so a stored image stays the reuse key's match until this
   // scope changes (§5.3). The server computes the pin; a client token never supplies it.
-  const latest = ctx.storage.latestScopedChangeSeq(ctx.partition, {
-    table: pair.table.name,
-    scopes: unit.scopes,
-  });
-  const pinOf = (seq: number) => Math.min(maxSeq, Math.max(seq, horizonSeq));
-  // A fresh pin's §4.7 count of the pair shows a snapshot past one rows page
-  // before any row is read; the start of the table then reads as a later
-  // position on the image lane.
-  if (
-    startRowCursor !== null ||
-    (count !== undefined && (await count) > limits.limitSnapshotRows)
-  ) {
-    const scopePin = pinOf(await latest);
-    const { scanned, stored } = await imageLanePosition(
+  const scopePin = Math.min(
+    maxSeq,
+    Math.max(
+      await ctx.storage.latestScopedChangeSeq(ctx.partition, {
+        table: pair.table.name,
+        scopes: unit.scopes,
+      }),
+      horizonSeq,
+    ),
+  );
+  const first = await imageLanePosition(
+    ctx,
+    schema,
+    limits,
+    pair,
+    scopePin,
+    startRowCursor,
+    logEpoch,
+  );
+  const start = {
+    firstPage: first.scanned,
+    image: { scopePin, stored: first.stored },
+  };
+  if (!fresh) return start;
+  // §4.7: a fresh pin's extent of the table is the rows of the stored images
+  // it serves and of the rows tail after them, read in the order the
+  // section serves them. Past one rows page without a stored image (images
+  // to build, or rows pages on a host without a builder) the pair is counted.
+  const ahead = new Map<string | null, ImagePosition>();
+  let rows = 0;
+  for (let at = first; ;) {
+    if (at.stored === undefined) {
+      return {
+        ...start,
+        ahead,
+        rows:
+          at.scanned.length <= limits.limitSnapshotRows
+            ? rows + at.scanned.length
+            : await count(),
+      };
+    }
+    rows += at.stored.rowCount;
+    const next = at.stored.nextRowCursor;
+    if (next === null) return { ...start, ahead, rows };
+    at = await imageLanePosition(
       ctx,
       schema,
       limits,
       pair,
       scopePin,
-      startRowCursor,
+      next,
       logEpoch,
     );
-    return { firstPage: scanned, image: { scopePin, stored } };
+    ahead.set(next, at);
   }
-  // At the start of an uncounted table only a snapshot past one rows page
-  // can match a stored image, so a table that stays on the rows lane costs
-  // no lookup.
-  const [firstPage, scopePin] = await Promise.all([scan(), latest.then(pinOf)]);
-  const stored =
-    firstPage.length > limits.limitSnapshotRows
-      ? await findImage(ctx, schema, pair, scopePin, null, logEpoch)
-      : undefined;
-  return { firstPage, image: { scopePin, stored } };
 }
 
 /**
@@ -720,7 +769,8 @@ async function* tableSegments(
       page === 0
         ? { scanned: start.firstPage, stored: image?.stored }
         : image !== undefined
-          ? await imageLanePosition(
+          ? (start.ahead?.get(rowCursor) ??
+            (await imageLanePosition(
               ctx,
               schema,
               limits,
@@ -728,7 +778,7 @@ async function* tableSegments(
               image.scopePin,
               rowCursor,
               logEpoch,
-            )
+            )))
           : {
               scanned: await storage.scanRows(partition, {
                 table: pair.table.name,
@@ -857,9 +907,10 @@ export interface BootstrapPlan {
 /**
  * Plan one unit's bootstrap and start the reads of every table it can reach
  * in this section: each visited table costs at least one page, so at most
- * `maxSnapshotPages` tables. The reads of every planned unit start before any
- * is awaited, so a storage that batches concurrent page reads (PostgreSQL,
- * D1) answers them in one statement per table.
+ * `maxSnapshotPages` tables. On a fresh pin every sqlite-lane table starts,
+ * because its start's walk reads its §4.7 extent. The reads of every planned
+ * unit start before any is awaited, so a storage that batches concurrent page
+ * reads (PostgreSQL, D1) answers them in one statement per table.
  */
 export function planBootstrap(
   ctx: SyncRequestContext,
@@ -889,26 +940,26 @@ export function planBootstrap(
   const tableIndex = resume?.tableIndex ?? 0;
   const rowCursor = resume?.rowCursor ?? null;
   const image = resume?.image === true;
-  // §4.7: a fresh pin counts every active pair once; a resume carries the
-  // token's counts, and a token minted without them stays without.
-  const counts =
-    resume === undefined
-      ? new Map(
-          [...unit.pairs].map(([table, scopeFilter]) => [
-            table,
-            ctx.storage.countScopedRows(ctx.partition, { table, scopeFilter }),
-          ]),
-        )
-      : undefined;
+  // §4.7: a fresh pin counts every active pair once, a sqlite-lane table
+  // through its start's walk; a resume carries the token's counts, and a
+  // token minted without them stays without.
+  const fresh = resume === undefined;
+  const counts: Promise<number>[] = [];
   const starts = new Map<number, Promise<TableStart>>();
-  for (
-    let index = tableIndex;
-    index < unit.tables.length && starts.size < limits.maxSnapshotPages;
-    index++
-  ) {
+  for (let index = tableIndex; index < unit.tables.length; index++) {
     const table = unit.tables[index]!;
     const effective = unit.pairs.get(table.name);
     if (effective === undefined) continue;
+    const walk = fresh && sqliteLaneEligible(limits, table, null, false);
+    if (fresh && !walk) {
+      counts.push(
+        ctx.storage.countScopedRows(ctx.partition, {
+          table: table.name,
+          scopeFilter: effective,
+        }),
+      );
+    }
+    if (!walk && starts.size >= limits.maxSnapshotPages) continue;
     const start = readTableStart(
       ctx,
       schema,
@@ -920,24 +971,24 @@ export function planBootstrap(
       maxSeq,
       Math.max(horizon.seq, horizon.tables.get(table.name) ?? -1),
       logEpoch,
-      counts?.get(table.name),
+      fresh,
     );
     // A section that stops early never awaits the later starts.
     start.catch(() => undefined);
     starts.set(index, start);
+    if (walk) counts.push(start.then((read) => read.rows!));
   }
-  const extent =
-    counts !== undefined
-      ? Promise.all(counts.values()).then((values) => ({
-          rowsTotal: values.reduce((sum, count) => sum + count, 0),
-          rowsDone: 0,
-        }))
-      : resume?.rowsTotal !== undefined && resume.rowsDone !== undefined
-        ? Promise.resolve({
-            rowsTotal: resume.rowsTotal,
-            rowsDone: resume.rowsDone,
-          })
-        : undefined;
+  const extent = fresh
+    ? Promise.all(counts).then((values) => ({
+        rowsTotal: values.reduce((sum, count) => sum + count, 0),
+        rowsDone: 0,
+      }))
+    : resume.rowsTotal !== undefined && resume.rowsDone !== undefined
+      ? Promise.resolve({
+          rowsTotal: resume.rowsTotal,
+          rowsDone: resume.rowsDone,
+        })
+      : undefined;
   extent?.catch(() => undefined);
   return {
     unit,

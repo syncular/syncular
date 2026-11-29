@@ -1358,10 +1358,18 @@ describe('range images (§5.3)', () => {
     return t;
   }
 
-  /** Pull until the bootstrap completes; every section's body and token. */
+  /**
+   * Pull until the bootstrap completes; every section's body, token, rows
+   * delivered and `UNIT_EXTENT`.
+   */
   async function bootstrap(t: TestContext, clientId: string) {
-    const pulls: { body: SegmentRefFrame[]; inline: number; token?: string }[] =
-      [];
+    const pulls: {
+      body: SegmentRefFrame[];
+      inline: number;
+      rows: number;
+      extent: ResponseFrame | undefined;
+      token?: string;
+    }[] = [];
     let token: string | undefined;
     do {
       const s = section(
@@ -1381,6 +1389,14 @@ describe('range images (§5.3)', () => {
       pulls.push({
         body: refSegments(s.body),
         inline: inlineSegments(s.body).length,
+        rows:
+          refSegments(s.body).reduce((sum, ref) => sum + ref.rowCount, 0) +
+          inlineSegments(s.body).reduce(
+            (sum, frame) =>
+              sum + decodeRowsSegment(frame.payload).blocks.flat().length,
+            0,
+          ),
+        extent: s.body.find((frame) => frame.type === 'UNIT_EXTENT'),
         ...(token !== undefined ? { token } : {}),
       });
     } while (token !== undefined);
@@ -1455,15 +1471,113 @@ describe('range images (§5.3)', () => {
     expect(again.map((pull) => pull.inline)).toEqual(
       first.map((pull) => pull.inline),
     );
-    // The fresh pin's §4.7 count shows the table past one rows page, so the
-    // first range's stored image answers without an eligibility probe, like
-    // the later ranges; only the rows tail after the last range is read.
+    // The table's bound shows it past one rows page, so the first range's
+    // stored image answers without an eligibility probe, like the later
+    // ranges; only the rows tail after the last range is read: by the first
+    // section's §4.7 extent walk, and again by the section that serves it.
     const tail = ids[images.reduce((sum, ref) => sum + ref.rowCount, 0) - 1];
-    expect(scans).toEqual([tail]);
+    expect(scans).toEqual([tail, tail]);
     expect(images.length).toBeGreaterThanOrEqual(3);
   });
 
-  test('a counted table within one rows page costs no reuse lookup', async () => {
+  test('the extent of a table on the sqlite lane equals its scope-index count in every layout', async () => {
+    const layouts: [string, number, number, boolean][] = [
+      ['one range', Number.MAX_SAFE_INTEGER, ids.length, true],
+      ['several ranges and a rows tail', 100_000, ids.length, true],
+      ['past one rows page, no builder', 100_000, ids.length, false],
+      ['within one rows page', 100_000, 7, true],
+    ];
+    for (const [layout, maxImageSegmentBytes, rows, builder] of layouts) {
+      const t = makeContext({ limits: { maxImageSegmentBytes } });
+      if (!builder)
+        delete (t.ctx as { sqliteImageBuilder?: unknown }).sqliteImageBuilder;
+      await sync(t, [
+        pushCommit(
+          'c1',
+          ids
+            .slice(0, rows)
+            .map((id) =>
+              upsert('tasks', id, taskRow(id, 'p1', id.repeat(250))),
+            ),
+        ),
+        pushCommit('c2', [upsert('tasks', 'x1', taskRow('x1', 'p2'))]),
+      ]);
+      const count = await t.storage.countScopedRows(t.ctx.partition, {
+        table: 'tasks',
+        scopeFilter: { project_id: ['p1'] },
+      });
+      // The first client builds the images, the second reuses them.
+      for (const clientId of ['client-1', 'client-2']) {
+        const pulls = await bootstrap(t, clientId);
+        expect([layout, pulls[0]!.extent]).toEqual([
+          layout,
+          { type: 'UNIT_EXTENT', rowsTotal: count, rowsDone: 0 },
+        ]);
+        expect(pulls.reduce((sum, pull) => sum + pull.rows, 0)).toBe(count);
+      }
+      expect(count).toBe(rows);
+    }
+  });
+
+  test('a cold build counts the table once and builds its range images', async () => {
+    const t = await seededTable(100_000);
+    const counted: string[] = [];
+    const countScopedRows = t.storage.countScopedRows.bind(t.storage);
+    t.storage.countScopedRows = async (partition, query) => {
+      counted.push(query.table);
+      return countScopedRows(partition, query);
+    };
+    const pulls = await bootstrap(t, 'client-1');
+    expect(counted).toEqual(['tasks']);
+    expect(pulls[0]!.extent).toEqual({
+      type: 'UNIT_EXTENT',
+      rowsTotal: ids.length,
+      rowsDone: 0,
+    });
+    const images = pulls.flatMap((pull) => pull.body);
+    expect(images.length).toBeGreaterThanOrEqual(3);
+    for (const image of images) {
+      expect(await t.segments.get(image.segmentId)).toBeDefined();
+    }
+  });
+
+  test('a filter variable within one rows page spares the lookup of a wider table', async () => {
+    const t = makeContext();
+    t.scopes.value = { ...t.scopes.value, projectId: ['p1', 'p2'] };
+    await sync(t, [
+      pushCommit(
+        'c1',
+        ids
+          .slice(0, 30)
+          .map((id, i) =>
+            upsert('docs', id, docRow(id, 'o1', i < 5 ? 'p1' : 'p2')),
+          ),
+      ),
+    ]);
+    let finds = 0;
+    const find = t.segments.find.bind(t.segments);
+    t.segments.find = async (key, nowMs) => {
+      finds += 1;
+      return find(key, nowMs);
+    };
+    const unit = { org_id: 'o1', projectId: 'p1' };
+    const s = section(
+      await sync(
+        t,
+        pullFrames([unit], { accept: 0b0111, limitSnapshotRows: 10 }),
+      ),
+      unit,
+    );
+    expect(s.body.find((frame) => frame.type === 'UNIT_EXTENT')).toEqual({
+      type: 'UNIT_EXTENT',
+      rowsTotal: 5,
+      rowsDone: 0,
+    });
+    expect(inlineSegments(s.body)).toHaveLength(1);
+    expect(finds).toBe(0);
+  });
+
+  test('a table whose bound is within one rows page costs no reuse lookup', async () => {
     const t = makeContext();
     await sync(t, [
       pushCommit(

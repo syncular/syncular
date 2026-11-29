@@ -537,6 +537,7 @@ function wrapStorage(
     readLiveWindow: () => onReadLiveWindow(),
     latestScopedChangeSeq: (p, q) => storage.latestScopedChangeSeq(p, q),
     countScopedRows: (p, q) => storage.countScopedRows(p, q),
+    boundScopedRows: (p, q) => storage.boundScopedRows(p, q),
     scanRows: (p, q) => storage.scanRows(p, q),
     getClientRecord: (p, c) => storage.getClientRecord(p, c),
     putClientRecord: (p, r) => storage.putClientRecord(p, r),

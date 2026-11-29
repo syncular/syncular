@@ -1186,6 +1186,27 @@ export abstract class SqliteFamilyStorage {
     return Number(row?.n ?? 0);
   }
 
+  async boundScopedRows(
+    partition: string,
+    query: Pick<RowScanQuery, 'table' | 'scopeFilter'> & {
+      readonly limit: number;
+    },
+  ): Promise<number> {
+    const rows = await this.guardedAll<{ n: number }>(scanProbeSql('sqlite'), [
+      partition,
+      JSON.stringify(
+        Object.entries(query.scopeFilter).map(([name, vals], i) => ({
+          i,
+          tbl: query.table,
+          var: name,
+          vals,
+        })),
+      ),
+      query.limit,
+    ]);
+    return Math.min(query.limit, ...rows.map((row) => Number(row.n)));
+  }
+
   async scanRows(partition: string, query: RowScanQuery): Promise<StoredRow[]> {
     const variable = await this.scanVariable(partition, query);
     if (variable === undefined) return [];

@@ -1941,6 +1941,37 @@ export function runStorageContract(
       expect(await count({ project_id: ['p2'] })).toBe(97);
     });
 
+    test('boundScopedRows caps the fewest entries of any filter variable (§5.3)', async () => {
+      const storage = await make();
+      const seed = await storage.begin(PARTITION);
+      for (let i = 0; i < 40; i++) {
+        const rowId = `d${String(i).padStart(3, '0')}`;
+        const scopes = { org_id: 'o1', project_id: i < 6 ? 'p1' : 'p2' };
+        await seed.upsertRow('docs', {
+          rowId,
+          serverVersion: 1,
+          scopes,
+          payload: encodeRow(DOCS_COLUMNS, [rowId, 'o1', scopes.project_id]),
+        });
+      }
+      await seed.commit();
+      const bound = (scopeFilter: Record<string, string[]>, limit: number) =>
+        storage.boundScopedRows(PARTITION, {
+          table: 'docs',
+          scopeFilter,
+          limit,
+        });
+      expect(await bound({ project_id: ['p1'] }, 11)).toBe(6);
+      expect(await bound({ org_id: ['o1'] }, 11)).toBe(11);
+      expect(await bound({ org_id: ['o1'] }, 100)).toBe(40);
+      expect(await bound({ org_id: ['o1'], project_id: ['p1'] }, 11)).toBe(6);
+      expect(
+        await bound({ org_id: ['o1'], project_id: ['p1', 'p2'] }, 11),
+      ).toBe(11);
+      expect(await bound({ org_id: ['o1'], project_id: ['p9'] }, 11)).toBe(0);
+      expect(await bound({ org_id: ['o1'], project_id: [] }, 11)).toBe(0);
+    });
+
     test('scanRows rejects an empty or omitted scope filter explicitly', async () => {
       const storage = await make();
       for (const scopeFilter of [{}, undefined]) {

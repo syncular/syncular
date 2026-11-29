@@ -8,6 +8,8 @@ import { PGlite } from '@electric-sql/pglite';
 import {
   canonicalScopeJson,
   decodeMessage,
+  decodeRowsSegment,
+  encodeSparseRow,
   type RequestFrame,
 } from '@syncular/core';
 import {
@@ -24,6 +26,7 @@ import { pgliteExecutor } from '@syncular/server/pglite';
 import { buildSqliteImage } from '@syncular/server/sqlite';
 import {
   docRow,
+  progressFrame,
   pullFrames,
   pushCommit,
   requestBytes,
@@ -220,8 +223,8 @@ test('the §5.3 reuse lookup runs only for a snapshot past one rows page', async
   });
   expect(published.rowCount).toBe(2);
   const findsBefore = segments.found();
-  // The fresh pin's §4.7 count shows two rows: the stored image answers the
-  // start of the table, and no row is read.
+  // The table's bound shows two rows: the stored image answers the start of
+  // the table, and no row is read.
   let scans = 0;
   const scanRows = storage.scanRows.bind(storage);
   storage.scanRows = async (partition, query) => {
@@ -245,5 +248,146 @@ test('the §5.3 reuse lookup runs only for a snapshot past one rows page', async
     ref,
   );
   expect(scans).toBe(0);
+  await db.close();
+});
+
+test('a pull served from published images states its extent without counting the scope index', async () => {
+  // The catalogue shape: two tables under three exact variables, one of them
+  // selective, several releases in one partition.
+  const columns = ['id', 'set_id', 'availability', 'release_id', 'body'].map(
+    (name) => ({ name, type: 'string' as const, nullable: false }),
+  );
+  const scopes = [
+    { pattern: 'set:{set}', column: 'set_id' },
+    { pattern: 'availability:{availability}', column: 'availability' },
+    { pattern: 'release:{release}', column: 'release_id' },
+  ];
+  const schema = {
+    version: 1,
+    tables: ['codes', 'relations'].map((name) => ({
+      name,
+      columns,
+      primaryKey: 'id',
+      scopes,
+    })),
+  };
+  const db = await PGlite.create();
+  const groupBys: string[] = [];
+  const executor = pgliteExecutor(db);
+  const storage = new PostgresServerStorage({
+    query: (text, params) => {
+      // The §4.7 count groups the row-scope index by row.
+      if (/FROM sync_row_scopes[^]*GROUP BY/.test(text)) groupBys.push(text);
+      return executor.query(text, params);
+    },
+    transaction: (operation) => executor.transaction(operation),
+  });
+  const base: SyncServerConfig = {
+    schema,
+    storage,
+    segments: new MemorySegmentStore(),
+    resolveScopes: () => ({ set: ['s1'], availability: ['*'], release: ['*'] }),
+    clock: () => 1_750_000_000_000,
+    limits: { maxImageSegmentBytes: 32 * 1024 },
+  };
+  const ctx = { partition: 'part-1', actorId: 'actor-1' };
+  await storage.ensureSchema(compileSchema(schema));
+  await storage.touchPartition('part-1', 0, TEST_LOG_EPOCH);
+  const row = (
+    table: string,
+    id: string,
+    availability: string,
+    release: string,
+  ) =>
+    upsert(
+      table,
+      id,
+      encodeSparseRow(columns, 0, [
+        id,
+        's1',
+        availability,
+        release,
+        id.repeat(40),
+      ]),
+    );
+  const pushed = await handleSyncRequest(
+    requestBytes([
+      pushCommit('c1', [
+        ...Array.from({ length: 260 }, (_, i) =>
+          row('codes', `c${String(i).padStart(4, '0')}`, 'offered', 'r1'),
+        ),
+        ...Array.from({ length: 90 }, (_, i) =>
+          row('codes', `d${String(i).padStart(4, '0')}`, 'superseded', 'r0'),
+        ),
+        ...Array.from({ length: 140 }, (_, i) =>
+          row('relations', `e${String(i).padStart(4, '0')}`, 'offered', 'r1'),
+        ),
+      ]),
+    ]),
+    { ...base, ...ctx, limits: { maxOperationsPerRequest: 1_000 } },
+  );
+  expect(
+    decodeMessage(pushed).frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({ status: 'applied' });
+  const unit = { set: 's1', availability: 'offered', release: 'r1' };
+  for (const table of ['codes', 'relations']) {
+    await publishSqliteImage({
+      config: { ...base, sqliteImageBuilder: buildSqliteImage },
+      partition: 'part-1',
+      table,
+      scopes: unit,
+    });
+  }
+
+  // The serving host has no builder and pulls two pages per section.
+  const counted: string[] = [];
+  const countScopedRows = storage.countScopedRows.bind(storage);
+  storage.countScopedRows = async (partition, query) => {
+    counted.push(query.table);
+    return countScopedRows(partition, query);
+  };
+  groupBys.length = 0;
+  let token: string | undefined;
+  let delivered = 0;
+  let inline = 0;
+  const extents: unknown[] = [];
+  do {
+    const message = decodeMessage(
+      await handleSyncRequest(
+        requestBytes(
+          pullFrames([unit], {
+            accept: 0b0111,
+            limitSnapshotRows: 10,
+            maxSnapshotPages: 2,
+            progress: [
+              progressFrame(unit, token === undefined ? -1 : 1, token),
+            ],
+          }),
+          'reader',
+        ),
+        { ...base, ...ctx },
+      ),
+    );
+    if (message.msgKind !== 'response') throw new Error('expected a response');
+    for (const frame of message.frames) {
+      if (frame.type === 'UNIT_EXTENT') extents.push(frame);
+      if (frame.type === 'SEGMENT_REF') delivered += frame.rowCount;
+      if (frame.type === 'SEGMENT_INLINE') {
+        inline += 1;
+        delivered += decodeRowsSegment(frame.payload).blocks.flat().length;
+      }
+      if (frame.type === 'SUB_END') token = frame.bootstrapState;
+    }
+  } while (token !== undefined);
+  expect(delivered).toBe(400);
+  expect(inline).toBeGreaterThan(0);
+  expect(extents.length).toBeGreaterThan(2);
+  expect(extents[0]).toEqual({
+    type: 'UNIT_EXTENT',
+    rowsTotal: delivered,
+    rowsDone: 0,
+  });
+  expect(counted).toEqual([]);
+  expect(groupBys).toEqual([]);
   await db.close();
 });

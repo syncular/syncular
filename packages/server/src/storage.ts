@@ -1536,6 +1536,20 @@ export interface ServerStorage {
   ): Promise<number>;
 
   /**
+   * An upper bound of `countScopedRows` for the filter, capped at `limit`:
+   * the fewest row-scope entries any variable of the filter holds for its
+   * values, counted up to `limit`. A row holds one entry per variable, so no
+   * more rows match the filter. The §5.3 table-start gate reads it. Reads at
+   * most `limit` index entries per variable, never the row table.
+   */
+  boundScopedRows(
+    partition: string,
+    query: Pick<RowScanQuery, 'table' | 'scopeFilter'> & {
+      readonly limit: number;
+    },
+  ): Promise<number>;
+
+  /**
    * Optional registered-query capability. The implementation MUST replace
    * every generated app-table relation with a partition-filtered relation and
    * return rows plus maxCommitSeq from one consistent database snapshot.

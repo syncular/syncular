@@ -2822,9 +2822,19 @@ bootstrap with a fresh pin.
 **Extent.** When a bootstrap takes a fresh pin, the server counts the rows
 whose stored scopes match the effective scopes of each active (unit, table)
 pair (§3.2) of its bootstrap tables and states their sum in the section's `UNIT_EXTENT` (§4.4) with
-`rowsDone = 0`. The count reads the row-scope index with one statement per
-covered table, once per bootstrap; the bootstrap reads every counted row in
-its pages anyway. Each resume token of the bootstrap carries `rowsTotal`
+`rowsDone = 0`. For a table on the sqlite lane (§5.3) whose bound exceeds one
+rows page, the server reads the table's image-lane positions in serving order
+before the first frame: it adds each stored image's `rowCount` until an image
+without `nextRowCursor`, or until a position whose eligibility probe holds at
+most one rows page, whose rows it adds. The section serves the images and the
+probe this walk read; a table the section does not reach repeats the walk's
+lookups and probe in the section that serves it. A table on the sqlite lane
+whose bound is within one rows page adds the rows of its first page. Where
+the walk reaches a position past one rows page without a stored image (images
+to build, or rows pages on a host without a builder), and for every table off
+the sqlite lane, the server counts the pair on the row-scope index, once per
+bootstrap. A stored image matches its reuse key only while no change reaches
+its scope (§5.3), so each count equals the pair's rows at the pin. Each resume token of the bootstrap carries `rowsTotal`
 unchanged and `rowsDone` raised by the rows its section delivered, so every
 later section states the same total and the exact rows delivered before it.
 A token without the two fields, minted by a server that predates
@@ -3588,16 +3598,16 @@ segments already avoid the extra round-trip. A client that does not
 advertise bit 2 is served the rows lane (§5.2) by capability
 negotiation — rows segments remain mandatory-to-implement, so this is
 version-skew tolerance, not a second implementation path. At the start of
-a table on a fresh pin the reference server waits for the pair's extent
-count (§4.7); a count above one rows page lets it read the stored-image
-lookup first, as at a later position on the image lane. Otherwise, and where
-the bootstrap holds no count for the table (a resumed section that reaches
-it), the server reads the lookup only after its eligibility probe shows a
-snapshot past one rows page, because a smaller snapshot cannot match a
-stored image; a table that stays on the rows lane therefore costs no lookup.
-At a later position on the image lane it reads the lookup first: a stored
-image holding more than one rows page answers the position, and the server
-reads none of its rows; otherwise the probe decides.
+a table the reference server reads the pair's bound: the fewest row-scope
+entries any variable of the effective scopes holds for its values, counted up
+to one past a rows page. A row holds one entry per variable, so a bound within
+one rows page holds the snapshot to one rows page, which cannot match a stored
+image: the table starts on the rows lane, and a table with a filter variable
+that holds at most one rows page of row-scope entries costs no lookup. A bound
+past one rows page lets the server read the stored-image lookup first, as at a
+later position on the image lane. There, a stored image holding more than one
+rows page answers the position, and the server reads none of its rows;
+otherwise the probe decides.
 
 DECISION (2026-11-27): the extent count gates the lookup at the start of a
 table. The reference server read the eligibility probe
@@ -3609,6 +3619,32 @@ read, and now runs 11. A fresh pin already counts every pair for
 `UNIT_EXTENT`, so the gate adds no statement; a table within one rows page
 reads its first page after the count instead of beside it, one storage round
 trip later.
+
+DECISION (2026-11-29): the bound gates the lookup at the start of a table,
+and the stored images state a fresh pin's extent of an image-lane table
+(§4.7). The extent count of 2026-11-27 read every variable's row-scope range
+and grouped them by row once the seek range held 4,096 entries, after up to
+five probe rounds that choose the seek variable. A production server on
+PostgreSQL spent a median of 266 ms and up to 2,559 ms per pull on these
+statements while it served the tables from stored images. On PostgreSQL 17
+with the production shape (three exact variables; 131,114 codes over eight
+releases, 87,442 relation edges) one count took 46.7 ms (5,683 index blocks)
+for a release of 39,530 codes and 36.2 ms for one of 87,267 edges; a merge of
+the ordered ranges read the same blocks in 25.4 and 29.7 ms. The bound reads
+at most one rows page per variable: 0.4 ms and 132 blocks for two tables of
+three variables each. A cold pull of a unit with 20,000 codes in two range
+images and a 400-row tail and 45,000 relations in five range images, four
+pages per section, ran 16 statements in its first section, four probe rounds
+and the count among them: in 83 ms on a storage whose `scanRows` seeks the
+release, in 91 ms on `PostgresServerStorage`. It now runs 12 statements in
+12 ms on the first and 16 in 21 ms on the second, whose rows tail scan still
+chooses its seek variable in four probe rounds. The walk moves the image lookups of the section before
+its first frame and reads the lookups of ranges a later section serves twice:
+the first section read 8 stored-image lookups instead of 4. With each store
+operation held 15 ms, the first section took 178 against 200 ms. A filter with
+several variables that each hold more than one rows page of entries, while
+fewer rows match all of them, costs one lookup that misses: one GET on a
+bucket store.
 
 **Error codes.** No new codes: structural/metadata failures are
 `sync.invalid_request`, the column check is `sync.schema_mismatch`,
