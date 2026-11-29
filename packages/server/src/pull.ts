@@ -471,7 +471,7 @@ async function readTableStart(
   maxSeq: number,
   horizonSeq: number,
   logEpoch: string,
-  fresh: boolean,
+  extent: 'served' | 'unserved' | undefined,
 ): Promise<TableStart> {
   const query = { table: pair.table.name, scopeFilter: pair.effective };
   const count = () => ctx.storage.countScopedRows(ctx.partition, query);
@@ -494,8 +494,10 @@ async function readTableStart(
       limit: limits.limitSnapshotRows + 1,
     })) <= limits.limitSnapshotRows
   ) {
+    // A table this section does not serve reads no page for its extent.
+    if (extent === 'unserved') return { firstPage: [], rows: await count() };
     const firstPage = await scan();
-    if (!fresh) return { firstPage };
+    if (extent === undefined) return { firstPage };
     return {
       firstPage,
       rows:
@@ -531,7 +533,7 @@ async function readTableStart(
     firstPage: first.scanned,
     image: { scopePin, stored: first.stored },
   };
-  if (!fresh) return start;
+  if (extent === undefined) return start;
   // §4.7: a fresh pin's extent of the table is the rows of the stored images
   // it serves and of the rows tail after them, read in the order the
   // section serves them. Past one rows page without a stored image (images
@@ -907,10 +909,11 @@ export interface BootstrapPlan {
 /**
  * Plan one unit's bootstrap and start the reads of every table it can reach
  * in this section: each visited table costs at least one page, so at most
- * `maxSnapshotPages` tables. On a fresh pin every sqlite-lane table starts,
- * because its start's walk reads its §4.7 extent. The reads of every planned
- * unit start before any is awaited, so a storage that batches concurrent page
- * reads (PostgreSQL, D1) answers them in one statement per table.
+ * `maxSnapshotPages` tables. On a fresh pin a sqlite-lane table past them
+ * reads only its §4.7 extent: its count, or its walk past one rows page.
+ * The reads of every planned unit start before any is awaited, so a storage
+ * that batches concurrent page reads (PostgreSQL, D1) answers them in one
+ * statement per table.
  */
 export function planBootstrap(
   ctx: SyncRequestContext,
@@ -959,7 +962,8 @@ export function planBootstrap(
         }),
       );
     }
-    if (!walk && starts.size >= limits.maxSnapshotPages) continue;
+    const served = starts.size < limits.maxSnapshotPages;
+    if (!walk && !served) continue;
     const start = readTableStart(
       ctx,
       schema,
@@ -971,11 +975,11 @@ export function planBootstrap(
       maxSeq,
       Math.max(horizon.seq, horizon.tables.get(table.name) ?? -1),
       logEpoch,
-      fresh,
+      fresh ? (served ? 'served' : 'unserved') : undefined,
     );
     // A section that stops early never awaits the later starts.
     start.catch(() => undefined);
-    starts.set(index, start);
+    if (served) starts.set(index, start);
     if (walk) counts.push(start.then((read) => read.rows!));
   }
   const extent = fresh

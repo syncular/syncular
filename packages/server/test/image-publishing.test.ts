@@ -391,3 +391,190 @@ test('a pull served from published images states its extent without counting the
   expect(groupBys).toEqual([]);
   await db.close();
 });
+
+/**
+ * A unit of `tables` tables under one variable, `rows` rows each; the last
+ * table holds `lastRows` rows and, with `publish`, a published image. Pulls
+ * two pages per section until the bootstrap completes and reports each
+ * section's statements, scanned and counted tables, and the extent.
+ */
+async function sectionsOfManyTables(
+  tables: number,
+  lastRows: number,
+  publish: boolean,
+) {
+  const columns = ['id', 'project_id', 'body'].map((name) => ({
+    name,
+    type: 'string' as const,
+    nullable: false,
+  }));
+  const names = Array.from(
+    { length: tables },
+    (_, i) => `t${String(i).padStart(2, '0')}`,
+  );
+  const schema = {
+    version: 1,
+    tables: names.map((name) => ({
+      name,
+      columns,
+      primaryKey: 'id',
+      scopes: ['project:{project_id}'],
+    })),
+  };
+  const db = await PGlite.create();
+  const executor = pgliteExecutor(db);
+  let statements = 0;
+  const storage = new PostgresServerStorage({
+    query: (text, params) => {
+      statements += 1;
+      return executor.query(text, params);
+    },
+    transaction: (operation) =>
+      executor.transaction((client) =>
+        operation({
+          query: (text, params) => {
+            statements += 1;
+            return client.query(text, params);
+          },
+        }),
+      ),
+  });
+  const config: SyncServerConfig = {
+    schema,
+    storage,
+    segments: new MemorySegmentStore(),
+    resolveScopes: () => ({ project_id: ['p1'] }),
+    clock: () => 1_750_000_000_000,
+  };
+  const ctx = { partition: 'part-1', actorId: 'actor-1' };
+  await storage.ensureSchema(compileSchema(schema));
+  await storage.touchPartition('part-1', 0, TEST_LOG_EPOCH);
+  const pushed = await handleSyncRequest(
+    requestBytes([
+      pushCommit(
+        'c1',
+        names.flatMap((table, t) =>
+          Array.from({ length: t === tables - 1 ? lastRows : 3 }, (_, i) => {
+            const id = `${table}-${String(i).padStart(3, '0')}`;
+            return upsert(
+              table,
+              id,
+              encodeSparseRow(columns, 0, [id, 'p1', id.repeat(20)]),
+            );
+          }),
+        ),
+      ),
+    ]),
+    { ...config, ...ctx },
+  );
+  expect(
+    decodeMessage(pushed).frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({ status: 'applied' });
+  const unit = { project_id: 'p1' };
+  if (publish) {
+    await publishSqliteImage({
+      config: { ...config, sqliteImageBuilder: buildSqliteImage },
+      partition: 'part-1',
+      table: names[tables - 1]!,
+      scopes: unit,
+    });
+  }
+  let scanned: string[] = [];
+  let counted: string[] = [];
+  const scanRows = storage.scanRows.bind(storage);
+  storage.scanRows = async (partition, query) => {
+    scanned.push(query.table);
+    return scanRows(partition, query);
+  };
+  const countScopedRows = storage.countScopedRows.bind(storage);
+  storage.countScopedRows = async (partition, query) => {
+    counted.push(query.table);
+    return countScopedRows(partition, query);
+  };
+  const sections: {
+    statements: number;
+    scanned: string[];
+    counted: string[];
+    rows: number;
+    extent: unknown;
+  }[] = [];
+  let token: string | undefined;
+  do {
+    statements = 0;
+    scanned = [];
+    counted = [];
+    const message = decodeMessage(
+      await handleSyncRequest(
+        requestBytes(
+          pullFrames([unit], {
+            accept: 0b0111,
+            limitSnapshotRows: 10,
+            maxSnapshotPages: 2,
+            progress: [
+              progressFrame(unit, token === undefined ? -1 : 1, token),
+            ],
+          }),
+          'reader',
+        ),
+        { ...config, ...ctx },
+      ),
+    );
+    if (message.msgKind !== 'response') throw new Error('expected a response');
+    let rows = 0;
+    let extent: unknown;
+    for (const frame of message.frames) {
+      if (frame.type === 'UNIT_EXTENT') extent = frame;
+      if (frame.type === 'SEGMENT_REF') rows += frame.rowCount;
+      if (frame.type === 'SEGMENT_INLINE') {
+        rows += decodeRowsSegment(frame.payload).blocks.flat().length;
+      }
+      if (frame.type === 'SUB_END') token = frame.bootstrapState;
+    }
+    sections.push({ statements, scanned, counted, rows, extent });
+  } while (token !== undefined);
+  await db.close();
+  return { names, sections };
+}
+
+test('a fresh pin counts the small tables its first section does not serve without reading their rows', async () => {
+  const { names, sections } = await sectionsOfManyTables(6, 3, false);
+  expect(sections.map((section) => section.scanned)).toEqual([
+    names.slice(0, 2),
+    names.slice(2, 4),
+    names.slice(4, 6),
+  ]);
+  expect(sections.map((section) => section.counted)).toEqual([
+    names.slice(2),
+    [],
+    [],
+  ]);
+  const delivered = sections.reduce((sum, section) => sum + section.rows, 0);
+  expect(delivered).toBe(18);
+  expect(sections[0]!.extent).toEqual({
+    type: 'UNIT_EXTENT',
+    rowsTotal: delivered,
+    rowsDone: 0,
+  });
+  // As many statements as on 0.109.5.
+  expect(sections.map((section) => section.statements)).toEqual([10, 9, 11]);
+});
+
+test('a fresh pin walks the stored image of a table its first section does not serve', async () => {
+  const { names, sections } = await sectionsOfManyTables(6, 40, true);
+  const last = names[5]!;
+  expect(sections[0]!.scanned).toEqual(names.slice(0, 2));
+  expect(sections[0]!.counted).toEqual(names.slice(2, 5));
+  expect(sections.flatMap((section) => section.counted)).not.toContain(last);
+  const delivered = sections.reduce((sum, section) => sum + section.rows, 0);
+  expect(delivered).toBe(55);
+  expect(sections[0]!.extent).toEqual({
+    type: 'UNIT_EXTENT',
+    rowsTotal: delivered,
+    rowsDone: 0,
+  });
+  // 0.109.5 ran 10, 9 and 11. The table bound is one statement for the
+  // pull, and the last section reads none of the image-served table's rows
+  // where 0.109.5 read its eligibility probe.
+  expect(sections.map((section) => section.statements)).toEqual([11, 9, 12]);
+  expect(sections[2]!.scanned).toEqual(names.slice(4, 5));
+});

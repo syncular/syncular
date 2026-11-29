@@ -2829,7 +2829,8 @@ without `nextRowCursor`, or until a position whose eligibility probe holds at
 most one rows page, whose rows it adds. The section serves the images and the
 probe this walk read; a table the section does not reach repeats the walk's
 lookups and probe in the section that serves it. A table on the sqlite lane
-whose bound is within one rows page adds the rows of its first page. Where
+whose bound is within one rows page adds the rows of its first page when the
+section serves it, and is counted on the row-scope index when it does not. Where
 the walk reaches a position past one rows page without a stored image (images
 to build, or rows pages on a host without a builder), and for every table off
 the sqlite lane, the server counts the pair on the row-scope index, once per
@@ -3644,7 +3645,10 @@ the first section read 8 stored-image lookups instead of 4. With each store
 operation held 15 ms, the first section took 178 against 200 ms. A filter with
 several variables that each hold more than one rows page of entries, while
 fewer rows match all of them, costs one lookup that misses: one GET on a
-bucket store.
+bucket store. A table within its bound that the first section does not serve
+is counted instead of read, so its first page is read once: a unit of 24
+three-row tables at two pages per section ran 111 statements and read each
+table's first page once, as on 0.109.5.
 
 **Error codes.** No new codes: structural/metadata failures are
 `sync.invalid_request`, the column check is `sync.schema_mismatch`,
