@@ -831,8 +831,9 @@ unconditionally, suppressing SQLite's hot-journal recovery after an interrupted
 write. The pool already excludes other owners. Syncular reports no competing
 writer through SQLite's I/O method binding, matching the other OPFS VFS, and
 retains that callback across database closes and pool opens. The correction ships
-in the client package and preserves the existing database format, DELETE journal
-mode and FULL synchronous mode.
+in the client package and preserves the existing database format and FULL
+synchronous mode. The replica journals in TRUNCATE mode, four flushes per
+commit against six with a deleted journal (SPEC §5.3).
 
 On 2026-09-12, Chromium 153 with sqlite-wasm 3.53.0 failed the mid-import case
 without this correction and passed all five cases with it. The fixture serves

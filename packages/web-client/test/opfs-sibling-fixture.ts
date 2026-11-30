@@ -23,6 +23,8 @@ export function siblingDirectory(name: string): string {
  */
 export interface SahPoolProbeGlobal {
   __sahPools?: Map<string, SAHPoolUtil>;
+  /** `FileSystemSyncAccessHandle.flush()` calls so far, counted by the shim. */
+  __sahFlushes?: number;
 }
 
 /**
@@ -71,7 +73,7 @@ export interface SiblingEvidence {
   filesAtEnd: string[];
   fileCountAtEnd: number;
 
-  /** Capacity floor: `initialCapacity: 1` must clamp up to 3. */
+  /** Capacity floor: `initialCapacity: 1` must clamp up to 4. */
   floorCapacity: number;
   floorRowCount: number;
   floorFilesAtEnd: string[];
@@ -90,4 +92,36 @@ export interface FenceEvidence {
   fencedSiblingWrite: string;
   /** Rows after the taker wrote, read by the taker. */
   rowsAtEnd: string[];
+}
+
+/** Replicas of the journal scenarios (§5.3 commit flushes, recovery). */
+export const JOURNAL_REPLICA = 'opfs-journal-replica';
+export const OLD_POOL_REPLICA = 'opfs-old-pool-replica';
+export const CRASH_REPLICA = 'opfs-crash-replica';
+
+/** What the journal scenarios observed. */
+export interface JournalEvidence {
+  journalMode: string;
+  /** `FileSystemSyncAccessHandle.flush()` calls of one one-row commit. */
+  commitFlushes: number;
+  filesAfterCommit: string[];
+  journalBytesAfterCommit: number;
+  /** Reopened over the zero-length journal. */
+  rowsAfterReopen: number;
+  integrityAfterReopen: string;
+  /** A client that journals in DELETE mode, as earlier releases did, deletes the journal. */
+  filesAfterDeleteMode: string[];
+  /** A pool created at the old floor of 3 slots, opened again. */
+  oldPoolCapacity: number;
+  capacityAfterReopen: number;
+  oldPoolSiblingRows: number;
+  /** A DELETE-mode transaction cut by worker termination. */
+  crash: {
+    filesInTransaction: string[];
+    dbBytesCommitted: number;
+    dbBytesInTransaction: number;
+    rowsRecovered: number;
+    integrity: string;
+    journalMode: string;
+  };
 }

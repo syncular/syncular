@@ -22,6 +22,9 @@ type VfsStage = {
   writeBytes: number;
   syncMs: number;
   syncCalls: number;
+  /** Every `FileSystemSyncAccessHandle.flush()`, the pool's own included. */
+  flushMs: number;
+  flushCalls: number;
 };
 
 const scope = globalThis as typeof globalThis & {
@@ -406,7 +409,7 @@ scope.onmessage = async (event: MessageEvent) => {
               for (const [pointer, file] of Object.entries(vfs.files)) {
                 if (file.journal !== (kind === 'journal')) continue;
                 const before = vfsBefore.files[pointer];
-                for (const key of Object.keys(sum) as (keyof VfsStage)[])
+                for (const key of Object.keys(sum) as (keyof typeof sum)[])
                   sum[key] += file[key] - (before?.[key] ?? 0);
               }
               return [

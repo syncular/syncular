@@ -2,7 +2,10 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import {
+  CRASH_REPLICA,
   type FenceEvidence,
+  JOURNAL_REPLICA,
+  type JournalEvidence,
   SIBLING_FLOOR,
   SIBLING_NAME,
   SIBLING_REPLICA,
@@ -26,7 +29,8 @@ const VENDOR_FILES = [
  * (string-rewritten below, the same way the OPFS bootstrap fixture serves the
  * vendor module) and the real vendor module. It changes no behaviour; it only
  * records the pool util the adapter installs, so the test can read the pool's
- * real `getFileNames()`/`getCapacity()`.
+ * real `getFileNames()`/`getCapacity()`, and counts every sync access handle
+ * `flush()`, the call a slow disk or a scanning antivirus stretches.
  *
  * A second `sqlite3InitModule()` cannot substitute for this: each call makes a
  * distinct sqlite3 instance, and a second instance cannot open a pool
@@ -36,6 +40,14 @@ const SQLITE_SHIM = `
 import realInit from '/vendor/index.mjs';
 export default async function init(config) {
   const sqlite3 = await realInit(config);
+  if (globalThis.__sahFlushes === undefined) {
+    globalThis.__sahFlushes = 0;
+    const flush = FileSystemSyncAccessHandle.prototype.flush;
+    FileSystemSyncAccessHandle.prototype.flush = function () {
+      globalThis.__sahFlushes++;
+      return flush.call(this);
+    };
+  }
   const pools = (globalThis.__sahPools ??= new Map());
   const install = sqlite3.installOpfsSAHPoolVfs;
   sqlite3.installOpfsSAHPoolVfs = async (options = {}) => {
@@ -111,7 +123,10 @@ afterAll(async () => {
 });
 
 const sorted = (names: string[]): string[] => [...names].sort();
-const replicaFile = `/${SIBLING_REPLICA}.db`;
+const replicaFiles = [
+  `/${SIBLING_REPLICA}.db`,
+  `/${SIBLING_REPLICA}.db-journal`,
+];
 
 test('OPFS SAH pool drives the RFC 0005 sibling container', async () => {
   const browser = await chromium.launch();
@@ -126,12 +141,13 @@ test('OPFS SAH pool drives the RFC 0005 sibling container', async () => {
     expect(errors).toEqual([]);
 
     // The adapter's own pool, observed through the real pool util. Default
-    // capacity is sqlite-wasm's 6; the replica is the only associated file.
+    // capacity is sqlite-wasm's 6; the replica and its truncated journal are
+    // the associated files.
     expect(evidence.capacity).toBe(6);
     expect(evidence.pausedAfterClose).toBe(true);
     expect(evidence.reopenedRoot).toEqual([{ id: 1, note: 'replica' }]);
-    expect(evidence.filesAfterReplicaOpen).toEqual([replicaFile]);
-    expect(evidence.fileCountAfterReplicaOpen).toBe(1);
+    expect(sorted(evidence.filesAfterReplicaOpen)).toEqual(replicaFiles);
+    expect(evidence.fileCountAfterReplicaOpen).toBe(2);
     expect(evidence.replicaTables).toEqual(['replica_only']);
 
     // 2. `siblingExists` is false before creation and creates nothing: the
@@ -139,14 +155,14 @@ test('OPFS SAH pool drives the RFC 0005 sibling container', async () => {
     expect(evidence.existsBeforeCreate).toBe(false);
     expect(evidence.existsBeforeSecond).toBe(false);
     expect(evidence.filesAfterProbe).toEqual(evidence.filesAfterReplicaOpen);
-    expect(evidence.fileCountAfterProbe).toBe(1);
+    expect(evidence.fileCountAfterProbe).toBe(2);
 
     // 3. A sibling handle creates a '/'-prefixed pool file that survives the
     // handle's close and reopens with its row intact.
     expect(evidence.existsAfterCreate).toBe(true);
     expect(evidence.existsAfterClose).toBe(true);
     expect(sorted(evidence.filesAfterCreate)).toEqual(
-      sorted([replicaFile, `/${SIBLING_NAME}.db`]),
+      sorted([...replicaFiles, `/${SIBLING_NAME}.db`]),
     );
     expect(evidence.siblingTables).toEqual(['sibling_only']);
     expect(evidence.siblingVisibleTables).toEqual(['sibling_only']);
@@ -160,24 +176,24 @@ test('OPFS SAH pool drives the RFC 0005 sibling container', async () => {
     expect(evidence.capacityWhileTwoSiblings).toBe(6);
     expect(evidence.secondSiblingExists).toBe(true);
     expect(sorted(evidence.filesAfterSecondCreate)).toEqual(
-      sorted([replicaFile, `/${SIBLING_NAME}.db`, `/${SIBLING_SECOND}.db`]),
+      sorted([...replicaFiles, `/${SIBLING_NAME}.db`, `/${SIBLING_SECOND}.db`]),
     );
     expect(evidence.secondSiblingExistsAfterRemove).toBe(false);
     expect(sorted(evidence.filesAfterSecondRemove)).toEqual(
-      sorted([replicaFile, `/${SIBLING_NAME}.db`]),
+      sorted([...replicaFiles, `/${SIBLING_NAME}.db`]),
     );
 
     // 6. `removeFile` removes the file from the pool, and reopening the name
     // gets an empty database — the bytes, not just the name, are gone.
     expect(evidence.existsAfterRemove).toBe(false);
-    expect(evidence.filesAfterRemove).toEqual([replicaFile]);
+    expect(sorted(evidence.filesAfterRemove)).toEqual(replicaFiles);
     expect(evidence.freshTables).toEqual([]);
-    expect(evidence.filesAtEnd).toEqual([replicaFile]);
-    expect(evidence.fileCountAtEnd).toBe(1);
+    expect(sorted(evidence.filesAtEnd)).toEqual(replicaFiles);
+    expect(evidence.fileCountAtEnd).toBe(2);
 
-    // 7. The floor clamps a smaller request up to 3, and those 3 slots carry
-    // the replica plus a writable sibling (journal included).
-    expect(evidence.floorCapacity).toBe(3);
+    // 7. The floor clamps a smaller request up to 4, and those 4 slots carry
+    // the replica plus a writable sibling (journals included).
+    expect(evidence.floorCapacity).toBe(4);
     expect(evidence.floorRowCount).toBe(1);
     expect(evidence.floorFilesAtEnd).toEqual([`/${SIBLING_FLOOR}.db`]);
   } finally {
@@ -204,6 +220,56 @@ test('a worker that takes the storage lock fences the worker that held it', asyn
     expect(evidence.fencedReplicaWrite).toBe('client.storage_fenced');
     expect(evidence.fencedSiblingWrite).toBe('client.storage_fenced');
     expect(evidence.rowsAtEnd).toEqual(['before', 'after']);
+  } finally {
+    await browser.close();
+  }
+}, 60000);
+
+test('a replica commits with four flushes and keeps a truncated journal (§5.3)', async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(server.url.href);
+    const evidence: JournalEvidence = await page.evaluate(() =>
+      window.opfsSiblingTest.journal(),
+    );
+    expect(errors).toEqual([]);
+    const replica = `/${JOURNAL_REPLICA}.db`;
+    // Two journal syncs, the database sync, and the truncation that commits.
+    // DELETE journaling took six: the pool also flushes its slot header when
+    // it creates and deletes the journal, and the journal when it closes.
+    expect(evidence.journalMode).toBe('truncate');
+    expect(evidence.commitFlushes).toBe(4);
+    expect(sorted(evidence.filesAfterCommit)).toEqual([
+      replica,
+      `${replica}-journal`,
+    ]);
+    expect(evidence.journalBytesAfterCommit).toBe(0);
+    // A zero-length journal is not hot: the reopen keeps every committed row.
+    expect(evidence.rowsAfterReopen).toBe(2);
+    expect(evidence.integrityAfterReopen).toBe('ok');
+    // A client that still journals in DELETE mode removes the file.
+    expect(evidence.filesAfterDeleteMode).toEqual([replica]);
+    // A pool made at the old floor gains its fourth slot on open, which a
+    // replica with a kept journal and a writing sibling need.
+    expect(evidence.oldPoolCapacity).toBe(3);
+    expect(evidence.capacityAfterReopen).toBe(4);
+    expect(evidence.oldPoolSiblingRows).toBe(1);
+    // A DELETE-mode transaction cut by termination left a hot journal and
+    // database pages past the committed size; the TRUNCATE open rolls it back.
+    const crash = `/${CRASH_REPLICA}.db`;
+    expect(sorted(evidence.crash.filesInTransaction)).toEqual([
+      crash,
+      `${crash}-journal`,
+    ]);
+    expect(evidence.crash.dbBytesInTransaction).toBeGreaterThan(
+      evidence.crash.dbBytesCommitted,
+    );
+    expect(evidence.crash.rowsRecovered).toBe(3);
+    expect(evidence.crash.integrity).toBe('ok');
+    expect(evidence.crash.journalMode).toBe('truncate');
   } finally {
     await browser.close();
   }

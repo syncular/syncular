@@ -129,12 +129,15 @@ Flags that emulate a slower device:
 - `--cpu-throttle <n>`: stops the Chromium renderer processes for
   `(n - 1) × 10` ms after every 10 ms. DevTools CPU throttling applies to
   pages only, not to the dedicated worker that runs the import.
-- `--sync-delay-ms <n>`: holds every VFS `xSync` (one
-  `FileSystemSyncAccessHandle.flush()`) `n` ms longer, the way a slow disk or
-  an on-access scanner stretches a flush.
+- `--sync-delay-ms <n>`: holds every `FileSystemSyncAccessHandle.flush()`
+  `n` ms longer, the way a slow disk or an on-access scanner stretches a
+  flush. That covers SQLite's `xSync` calls and the SAH pool's own flushes
+  when it records, closes and clears a file. Until 2026-11-30 the lane held
+  `xSync` only, three of the six flushes a `DELETE`-journal commit made.
 
 Each run reports the import time, `cpuProbeMs` (a fixed loop in the worker,
-which shows the throttle took effect), the `xSync` count and time, the read
+which shows the throttle took effect), the `xSync` and `flush()` counts and
+times, the read
 lag of a 50 ms worker timer, and `perImage`: per range image its rows,
 transactions, largest transaction, `importWriteMs`, `importCommitMs`, wall
 time, and the `downloadMs` of its segment. A run with `--sync-delay-ms`
@@ -157,6 +160,19 @@ Before and after the 2026-11-19 change to the §5.3 chunk rule, one run each
 The import sized each transaction by its whole duration before, so a flush
 of 200 ms held every transaction at 1,024 rows; sized by the time before
 `COMMIT`, the commit count stays at 24 whatever a flush costs (SPEC §5.3).
+
+Before and after the 2026-11-30 change from `DELETE` to `TRUNCATE`
+journaling, `--diego --small-rows` (Apple M5 Pro, Chromium; two runs at 30
+and 100 ms, one otherwise):
+
+| Flags | Flushes before | Import before | Flushes after | Import after |
+|---|---|---|---|---|
+| `--sync-delay-ms 30` | 66 | 3.1 s, 2.6 s | 44 | 2.5 s, 2.0 s |
+| `--sync-delay-ms 100` | 66 | 7.9 s, 7.3 s | 44 | 5.7 s, 5.1 s |
+| `--sync-delay-ms 1000` | 66 | 67.3 s | 44 | 45.2 s |
+| `--sync-delay-ms 2000` | 66 | 133.2 s | 44 | 89.1 s |
+| `--sync-delay-ms 1000 --write-delay-ms 2` | 66 | 72.6 s | 44 | 50.6 s |
+| `--ephemeral` | 66 | 1.48 s | 44 | 1.47 s |
 
 ## Server SQLite lanes
 

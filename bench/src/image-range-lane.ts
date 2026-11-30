@@ -22,15 +22,17 @@
  * `--small-rows` sizes the rows like a web app's production images (39,806
  * codes per 32 MiB image, all 87,267 relations in one).
  * `--browser` picks Chromium (default) or Firefox. `--cpu-throttle` slows
- * the renderer processes by that factor (persistent Chromium only). `--sync-delay-ms` holds every VFS `xSync` (a
- * `FileSystemSyncAccessHandle.flush()`) that long on top of its own time, the
- * way a slow disk or a scanning antivirus stretches a flush. `--write-delay-ms`
+ * the renderer processes by that factor (persistent Chromium only).
+ * `--sync-delay-ms` holds every `FileSystemSyncAccessHandle.flush()` that long
+ * on top of its own time, the way a slow disk or a scanning antivirus stretches
+ * a flush: SQLite's `xSync` calls and the SAH pool's own flushes when it
+ * records, closes and clears a file. `--write-delay-ms`
  * holds every VFS `xWrite` that long, the way such a disk stretches each write.
  * `perImage` lists each image apply: rows, chunks, the largest chunk, the
  * write and post-callback time of its chunks, its wall time from the first progress
  * to the last chunk, the time between chunk commits outside them, and the
  * download time of its segment; `vfs` totals the `xWrite` and `xSync` calls
- * inside `COMMIT` and outside it and per file kind (`main` and `journal`: a
+ * and the `flush()` calls inside `COMMIT` and outside it and per file kind (`main` and `journal`: a
  * file that ever takes a write shorter than a page or off a page boundary is a
  * rollback journal). `firstCommitMs` is when each table's first chunk
  * committed, `dbMiB` and `freeMiB` the replica's size and free pages, and
@@ -217,15 +219,28 @@ const vendor = dirname(
   ),
 );
 // Exposes the module so the worker can read the wasm heap size, and wraps
-// the xWrite and xSync of every VFS file (replica and journal) to count them
-// per stage and to hold them writeDelayMs and syncDelayMs longer.
+// the xWrite and xSync of every VFS file (replica and journal) and every sync
+// access handle flush() to count them per stage, and holds each xWrite
+// writeDelayMs and each flush() syncDelayMs longer.
 const shim = `
 import realInit from '/vendor/index.mjs';
 export default async function init(config) {
   const sqlite3 = await realInit(config);
   globalThis.__sqlite3 = sqlite3;
-  const stage = () => ({ writeMs: 0, writeCalls: 0, writeBytes: 0, syncMs: 0, syncCalls: 0 });
+  const stage = () => ({ writeMs: 0, writeCalls: 0, writeBytes: 0, syncMs: 0, syncCalls: 0, flushMs: 0, flushCalls: 0 });
   const totals = (globalThis.__vfs = { commit: false, inCommit: stage(), outside: stage(), files: {} });
+  const proto = globalThis.FileSystemSyncAccessHandle.prototype;
+  const flush = proto.flush;
+  proto.flush = function () {
+    const started = performance.now();
+    try { return flush.call(this); }
+    finally {
+      while (performance.now() - started < ${syncDelayMs});
+      const into = totals.commit ? totals.inCommit : totals.outside;
+      into.flushMs += performance.now() - started;
+      into.flushCalls++;
+    }
+  };
   const perFile = (pointer) => (totals.files[pointer] ??= { ...stage(), journal: false });
   const Methods = sqlite3.capi.sqlite3_io_methods;
   const wrapped = new Set();
@@ -257,7 +272,6 @@ export default async function init(config) {
       const started = performance.now();
       try { return sync(file, flags); }
       finally {
-        while (performance.now() - started < ${syncDelayMs});
         const into = totals.commit ? totals.inCommit : totals.outside;
         into.syncMs += performance.now() - started;
         into.syncCalls++;

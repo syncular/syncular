@@ -343,8 +343,23 @@ immediately.
 The persistent binding enables SQLite's rollback-journal recovery before the
 first SQL statement. It corrects the SAH-pool VFS's reserved-lock callback,
 which otherwise reports an active writer after a worker crash and suppresses
-recovery. The database format and the DELETE/FULL journal settings stay
-unchanged, and the correction applies to existing replicas as well as new ones.
+recovery. The correction applies to existing replicas as well as new ones.
+
+The replica journals with `journal_mode=TRUNCATE` and `synchronous=FULL`. A
+commit makes four `FileSystemSyncAccessHandle.flush()` calls: two for the
+journal, one for the database, and the truncation of the journal, which is the
+commit point. Releases before 2026-11-30 deleted the journal after each
+commit, which made six: in place of the truncation, the SAH pool flushes its
+slot record when it creates and when it deletes the journal, and flushes the
+journal when SQLite closes it. With every flush held 1 s longer, a
+154,569-row catalogue imports in 45.2 s against 67.3 s
+([SPEC §5.3](https://github.com/syncular/syncular/blob/main/docs/SPEC.md#53-sqlite-segments-mediatype--sqlite--premier-path)).
+The file format is unchanged: an earlier release opens the replica and
+deletes the zero-length journal, and the client rolls back a hot journal
+that an earlier release left after a crash. The replica keeps its `-journal`
+file between transactions, so the pool holds at least four files (the
+replica, its journal, a container and the container's journal), and opening
+the database grows a smaller pool to four.
 
 Browser regression tests interrupt image bootstrap during download, before
 import, during a physical database write, after import, and after the

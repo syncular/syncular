@@ -1,4 +1,8 @@
-import type { FenceEvidence, SiblingEvidence } from './opfs-sibling-fixture';
+import type {
+  FenceEvidence,
+  JournalEvidence,
+  SiblingEvidence,
+} from './opfs-sibling-fixture';
 
 declare global {
   interface Window {
@@ -10,6 +14,11 @@ declare global {
        * taker that steals the storage lock while the holder keeps running.
        */
       fence(): Promise<FenceEvidence>;
+      /**
+       * §5.3 journal scenarios, then a worker terminated inside a DELETE-mode
+       * transaction and a fresh worker that opens its replica.
+       */
+      journal(): Promise<JournalEvidence>;
     };
   }
 }
@@ -51,6 +60,35 @@ window.opfsSiblingTest = {
       );
       worker.postMessage({ t: 'run' });
     }),
+  journal: async () => {
+    const workers = Array.from(
+      { length: 3 },
+      () => new Worker('/opfs-sibling-worker.js', { type: 'module' }),
+    );
+    const [scenario, holder, recoverer] = workers as [Worker, Worker, Worker];
+    try {
+      const evidence = await step<Omit<JournalEvidence, 'crash'>>(
+        scenario,
+        'journal',
+      );
+      const held = await step<
+        Pick<
+          JournalEvidence['crash'],
+          'filesInTransaction' | 'dbBytesCommitted' | 'dbBytesInTransaction'
+        >
+      >(holder, 'crash-hold');
+      holder.terminate();
+      const recovered = await step<
+        Pick<
+          JournalEvidence['crash'],
+          'rowsRecovered' | 'integrity' | 'journalMode'
+        >
+      >(recoverer, 'crash-recover');
+      return { ...evidence, crash: { ...held, ...recovered } };
+    } finally {
+      for (const worker of workers) worker.terminate();
+    }
+  },
   fence: async () => {
     const holder = new Worker('/opfs-sibling-worker.js', { type: 'module' });
     const taker = new Worker('/opfs-sibling-worker.js', { type: 'module' });

@@ -76,6 +76,7 @@ interface SahPoolUtil {
   unlink(filename: string): boolean;
   pauseVfs(): unknown;
   unpauseVfs(): Promise<unknown>;
+  reserveMinimumCapacity(min: number): Promise<number>;
 }
 
 interface SqliteIoMethods {
@@ -263,8 +264,9 @@ class WasmClientDatabase implements ClientDatabase {
   /**
    * RFC 0005: a second named file on the same SAH pool directory. The pool
    * forbids two live instances per directory and charges two slots per
-   * writable database (`.db` plus its transient `-journal`), which is why the
-   * pool's initial capacity must cover three. Removal is the pool's `unlink`,
+   * writable database (`.db` plus its `-journal`), which is why the pool
+   * keeps at least four. A sibling keeps `DELETE` journaling, so removing its
+   * `.db` leaves no journal behind in the pool. Removal is the pool's `unlink`,
    * never OPFS `removeEntry` (the pool stores an opaque entry).
    */
   openSibling(name: string): SiblingDatabase | undefined {
@@ -393,7 +395,7 @@ export interface PersistentWasmDatabaseOptions {
    * origin (e.g. the demo's two panes) need distinct names/directories.
    */
   readonly directory?: string;
-  /** Initial SAH pool capacity (sqlite-wasm default: 6). */
+  /** Initial SAH pool capacity (default 6). An open grows a pool to 4 slots. */
   readonly initialCapacity?: number;
   /**
    * Take the storage lock from the worker that holds it, which fences that
@@ -447,23 +449,13 @@ function opfsSahPoolError(error: unknown, directory: string): ClientSyncError {
   );
 }
 
-/** sqlite-wasm's default SAH pool capacity. */
-const SAH_POOL_DEFAULT_CAPACITY = 6;
-/**
- * RFC 0005: each writable database consumes two slots (`.db` plus its
- * transient `-journal`), so a replica plus one container file needs three.
- * Exhaustion is a loud `SQLITE_CANTOPEN` ("SAH pool is full") that names the
- * missing journal, not corruption — raise the floor rather than discover it.
- */
-const SAH_POOL_MIN_CAPACITY = 3;
-
 /**
  * Do this before the first SQL statement, when SQLite checks for a hot
  * journal. The SAH-pool callback in sqlite-wasm 3.53 reports a reserved lock
  * unconditionally, which suppresses crash rollback. The pool already excludes
  * other owners; report no competing writer, as the other OPFS VFS does. Keep
- * DELETE/FULL and the existing database/journal files. Shared by the replica
- * and every RFC 0005 sibling file.
+ * FULL and the existing database/journal files. Shared by the replica and
+ * every RFC 0005 sibling file.
  */
 function configureSahCrashRecovery(
   db: Oo1Database,
@@ -592,10 +584,7 @@ export async function openPersistentWasmDatabase(
           name: `syncular-sahpool-${directory.replace(/[^A-Za-z0-9]+/g, '-')}`,
           directory,
           forceReinitIfPreviouslyFailed: true,
-          initialCapacity: Math.max(
-            options?.initialCapacity ?? SAH_POOL_DEFAULT_CAPACITY,
-            SAH_POOL_MIN_CAPACITY,
-          ),
+          initialCapacity: options?.initialCapacity ?? 6,
         })
         .catch((error: unknown) => {
           sahPools.delete(directory);
@@ -605,6 +594,11 @@ export async function openPersistentWasmDatabase(
     }
     util = await pool;
     await util.unpauseVfs();
+    // RFC 0005: the replica's `.db` and kept `-journal` plus a container's
+    // `.db` and transient `-journal` take four slots. Exhaustion is a loud
+    // `SQLITE_CANTOPEN` ("SAH pool is full"), so a pool created with fewer
+    // slots (an earlier floor was three) grows here.
+    await util.reserveMinimumCapacity(4);
     db = new util.OpfsSAHPoolDb(`/${name}.db`);
     configureSahCrashRecovery(db, sqlite3);
     const database = new WasmClientDatabase(
@@ -616,9 +610,13 @@ export async function openPersistentWasmDatabase(
     // §5.3: a new replica uses 64 KiB pages, because every sync-access-handle
     // call costs the same whatever its size. A database with tables keeps its
     // page size. The page cache holds 64 MiB: SQLite's 2,000 KiB default is
-    // 31 such pages, and a cache miss is a sync-access-handle call.
+    // 31 such pages, and a cache miss is a sync-access-handle call. A commit
+    // truncates the journal instead of deleting it, which saves the pool's
+    // flushes of the journal's slot on create, close and delete: four
+    // flushes per commit instead of six.
     database.exec('PRAGMA page_size=65536');
     database.exec('PRAGMA cache_size=-65536');
+    database.exec('PRAGMA journal_mode=TRUNCATE');
     return database;
   } catch (error) {
     db?.close();

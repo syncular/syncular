@@ -3613,6 +3613,62 @@ index columns match when no index holds all of the unit's scope columns, and
 only such an index bounds it. The cache grows the worker's wasm heap by at most
 64 MiB.
 
+The TypeScript client opens its OPFS replica with `journal_mode=TRUNCATE` and
+`synchronous=FULL`, and keeps the pool at four or more slots: the replica's
+database and its kept journal, and a container's database and its journal
+(RFC 0005 containers keep `DELETE` journaling, so removing one leaves no
+journal in the pool). A commit then makes four
+`FileSystemSyncAccessHandle.flush()` calls: two for the journal, one for the
+database, and the journal's truncation, which is the commit point.
+
+DECISION (2026-11-30): the OPFS replica truncates its rollback journal instead
+of deleting it. Under `DELETE` journaling a commit made six flushes, not the
+four the 2026-11-19 and 2026-11-29 decisions state: those counted SQLite's
+`xSync` calls (three per commit), and the `opfs-sahpool` VFS adds three of its
+own, one to record the journal in its slot header on create, one when SQLite
+closes the journal, and one to clear the slot on delete. The 2026-11-19
+comparison of `TRUNCATE` and `PERSIST` counted `xSync` calls only, where
+truncation adds one; counted at the access handle they flush less. A web app's
+Windows clinic PCs with endpoint protection on 0.110.0 spent 4.8 to 9.6 s in
+one image's commits against 0.3 to 2.3 s of writing.
+`bench/src/image-range-lane.ts --diego --small-rows` now
+holds and counts every `flush()` call (`--sync-delay-ms`), with 39,806 and
+27,496 codes in two range images and 87,267 relations in one (Apple M5 Pro,
+Chromium, OPFS on disk; two runs at 30 and 100 ms, one otherwise). Import
+time, `DELETE` against `TRUNCATE`:
+
+- 30 ms per flush: 3.1 and 2.6 s against 2.5 and 2.0 s;
+- 100 ms: 7.9 and 7.3 s against 5.7 and 5.1 s;
+- 1,000 ms: 67.3 s against 45.2 s, with 66 against 44 flushes in the import;
+- 2,000 ms: 133.2 s against 89.1 s;
+- 1,000 ms per flush and 2 ms per write: 72.6 s against 50.6 s;
+- no delay, OPFS in memory: 1.48 s against 1.47 s.
+
+A one-row commit made six flushes against four. Both modes committed six
+times in the same chunks and wrote the same bytes (132 MB to the database,
+18 MB to journals). The longest wait of the 50 ms reader timer fell from 18.0
+to 12.0 s at 1,000 ms per flush. Durability is unchanged: SQLite truncates and
+syncs the journal only after the database sync, and a crash before that leaves
+a hot journal that the next open rolls back. A journal of zero bytes is not
+hot, so a client that journals in `DELETE` mode, such as an earlier release
+after a rollback deploy, opens a `TRUNCATE` replica and deletes the journal,
+and a `TRUNCATE` client rolls back a hot journal an earlier release left.
+`PERSIST`, and `DELETE` under `locking_mode=EXCLUSIVE`, also make four flushes
+but keep page images in the journal file after commit, which a purge's
+`secure_delete` erasure does not reach. WAL under `locking_mode=EXCLUSIVE`
+with `synchronous=FULL`, which needs no shared memory, made one flush per
+commit, two per checkpoint and one more for the WAL header after each
+checkpoint: the import took 1.8 and 1.3 s, 3.2 and 2.7 s, 21.2 s, 41.2 s and
+32.9 s in the delayed cases above, with 20 flushes and a 6.1 s longest wait
+at 1,000 ms. It wrote every page twice, 257 MB against 150 MB, took 2.00 s
+against 1.48 s with OPFS in memory, and the WAL marker in the database header
+makes a replica that earlier releases cannot open, because the VFS has no
+shared memory: a rollback deploy would leave every replica unusable until its
+storage is cleared. The replica therefore stays on a rollback journal. The
+Rust client's `wasm32-unknown-unknown` replica runs on the `sqlite-wasm-vfs`
+crate's SAH pool, whose flushes this lane does not measure; it keeps `DELETE`
+journaling.
+
 **Determinism and reuse.** Sqlite images are **not** required to be
 byte-deterministic: SQLite files embed page-layout and library-version
 detail that no cross-implementation canon can reasonably pin. The

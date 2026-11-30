@@ -5,11 +5,16 @@
  * `installOpfsSAHPoolVfs` — the adapter installs its pool through that shim, so
  * this is the adapter's own util with its real `getFileNames()`/`getCapacity()`.
  */
+import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import type { ClientDatabase, SiblingDatabase } from '../src/database';
 import { openPersistentWasmDatabase } from '../src/wasm-database';
 import { ClientSyncError } from '../src/errors';
 import {
+  CRASH_REPLICA,
   FENCE_REPLICA,
+  JOURNAL_REPLICA,
+  type JournalEvidence,
+  OLD_POOL_REPLICA,
   SIBLING_FLOOR,
   SIBLING_FLOOR_NAME,
   SIBLING_NAME,
@@ -246,22 +251,38 @@ async function holdFenceReplica(): Promise<void> {
 async function takeFenceReplica(): Promise<
   Pick<FenceEvidence, 'rowsAtTakeover' | 'integrity'>
 > {
+  const replica = await openWhenDrained(FENCE_REPLICA, { takeOver: true });
+  const rowsAtTakeover = rowsOf(replica);
+  const integrity = integrityOf(replica);
+  replica.exec("INSERT INTO fenced (note) VALUES ('after')");
+  fenced = {
+    replica,
+    sibling: siblingCapability(replica).openSibling(SIBLING_NAME),
+  };
+  return { rowsAtTakeover, integrity };
+}
+
+const countOf = (database: ClientDatabase, table: string): number =>
+  Number(database.query(`SELECT count(*) AS n FROM ${table}`)[0]?.n);
+
+const integrityOf = (database: ClientDatabase): string =>
+  String(database.query('PRAGMA integrity_check')[0]?.integrity_check);
+
+const journalModeOf = (database: ClientDatabase): string =>
+  String(database.query('PRAGMA journal_mode')[0]?.journal_mode);
+
+/**
+ * Open a replica another worker held: a fenced or terminated worker's SAHs
+ * drain late, and the open fails with a retryable `client.storage_busy` until
+ * then.
+ */
+async function openWhenDrained(
+  name: string,
+  options?: { takeOver?: boolean },
+): Promise<ClientDatabase> {
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
-      const replica = await openPersistentWasmDatabase(FENCE_REPLICA, {
-        takeOver: true,
-      });
-      const rowsAtTakeover = rowsOf(replica);
-      const integrity = String(
-        (replica.query('PRAGMA integrity_check')[0] as Record<string, unknown>)
-          .integrity_check,
-      );
-      replica.exec("INSERT INTO fenced (note) VALUES ('after')");
-      fenced = {
-        replica,
-        sibling: siblingCapability(replica).openSibling(SIBLING_NAME),
-      };
-      return { rowsAtTakeover, integrity };
+      return await openPersistentWasmDatabase(name, options);
     } catch (error) {
       if (
         !(error instanceof ClientSyncError) ||
@@ -271,7 +292,115 @@ async function takeFenceReplica(): Promise<
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
-  throw new Error('the taker never opened the fenced replica');
+  throw new Error(`${name} never opened after its holder`);
+}
+
+/** §5.3: one commit's flushes, reopen over the journal, the old pool floor. */
+async function runJournalScenario(): Promise<Omit<JournalEvidence, 'crash'>> {
+  const directory = siblingDirectory(JOURNAL_REPLICA);
+  const journal = `/${JOURNAL_REPLICA}.db-journal`;
+  let database = await openPersistentWasmDatabase(JOURNAL_REPLICA);
+  const pool = poolFor(directory);
+  database.exec('CREATE TABLE j (id INTEGER PRIMARY KEY, note TEXT)');
+  database.exec("INSERT INTO j (note) VALUES ('first')");
+  const before = scope.__sahFlushes ?? 0;
+  database.exec("INSERT INTO j (note) VALUES ('second')");
+  const commitFlushes = (scope.__sahFlushes ?? 0) - before;
+  const journalMode = journalModeOf(database);
+  const filesAfterCommit = pool.getFileNames();
+  const journalBytesAfterCommit = filesAfterCommit.includes(journal)
+    ? (await pool.exportFile(journal)).byteLength
+    : -1;
+  database.close();
+  database = await openPersistentWasmDatabase(JOURNAL_REPLICA);
+  const rowsAfterReopen = countOf(database, 'j');
+  const integrityAfterReopen = integrityOf(database);
+  database.exec('PRAGMA journal_mode=DELETE');
+  database.exec("INSERT INTO j (note) VALUES ('delete mode')");
+  const filesAfterDeleteMode = pool.getFileNames();
+  database.close();
+
+  // The floor before §5.3's truncated journal: a pool of three slots.
+  const sqlite3 = await sqlite3InitModule();
+  const old = await sqlite3.installOpfsSAHPoolVfs({
+    name: 'opfs-old-floor',
+    directory: siblingDirectory(OLD_POOL_REPLICA),
+    initialCapacity: 3,
+  });
+  const oldPoolCapacity = old.getCapacity();
+  old.pauseVfs();
+  const reopened = await openPersistentWasmDatabase(OLD_POOL_REPLICA, {
+    initialCapacity: 1,
+  });
+  const capacityAfterReopen = poolFor(
+    siblingDirectory(OLD_POOL_REPLICA),
+  ).getCapacity();
+  reopened.exec('CREATE TABLE r (id INTEGER PRIMARY KEY)');
+  reopened.exec('INSERT INTO r VALUES (1)');
+  const sibling = siblingCapability(reopened).openSibling(SIBLING_NAME);
+  sibling.database.exec('CREATE TABLE s (id INTEGER PRIMARY KEY)');
+  sibling.database.exec('INSERT INTO s VALUES (1)');
+  const oldPoolSiblingRows = countOf(sibling.database, 's');
+  sibling.close();
+  reopened.close();
+  return {
+    journalMode,
+    commitFlushes,
+    filesAfterCommit,
+    journalBytesAfterCommit,
+    rowsAfterReopen,
+    integrityAfterReopen,
+    filesAfterDeleteMode,
+    oldPoolCapacity,
+    capacityAfterReopen,
+    oldPoolSiblingRows,
+  };
+}
+
+/**
+ * A client that journals in DELETE mode, as earlier releases did, left inside
+ * a transaction for the page to terminate.
+ */
+async function holdCrashTransaction(): Promise<
+  Pick<
+    JournalEvidence['crash'],
+    'filesInTransaction' | 'dbBytesCommitted' | 'dbBytesInTransaction'
+  >
+> {
+  const database = await openPersistentWasmDatabase(CRASH_REPLICA);
+  const pool = poolFor(siblingDirectory(CRASH_REPLICA));
+  const file = `/${CRASH_REPLICA}.db`;
+  database.exec('PRAGMA journal_mode=DELETE');
+  database.exec('CREATE TABLE c (id INTEGER PRIMARY KEY, note BLOB)');
+  for (let row = 0; row < 3; row++)
+    database.exec('INSERT INTO c (note) VALUES (randomblob(100))');
+  const dbBytesCommitted = (await pool.exportFile(file)).byteLength;
+  // A small cache spills changed pages into the database file before COMMIT.
+  database.exec('PRAGMA cache_size=10');
+  database.exec('BEGIN');
+  database.exec(
+    'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO c (note) SELECT randomblob(20000) FROM n',
+  );
+  return {
+    filesInTransaction: pool.getFileNames(),
+    dbBytesCommitted,
+    dbBytesInTransaction: (await pool.exportFile(file)).byteLength,
+  };
+}
+
+async function recoverCrashTransaction(): Promise<
+  Pick<JournalEvidence['crash'], 'rowsRecovered' | 'integrity' | 'journalMode'>
+> {
+  const database = await openWhenDrained(CRASH_REPLICA);
+  try {
+    return {
+      rowsRecovered: countOf(database, 'c'),
+      integrity: integrityOf(database),
+      journalMode: journalModeOf(database),
+    };
+  } finally {
+    database.close();
+  }
 }
 
 scope.addEventListener('message', (event: MessageEvent) => {
@@ -296,6 +425,9 @@ scope.addEventListener('message', (event: MessageEvent) => {
         fenced?.sibling.database.exec("INSERT INTO side VALUES ('stale')"),
       ),
     }));
+  if (t === 'journal') void reply(runJournalScenario);
+  if (t === 'crash-hold') void reply(holdCrashTransaction);
+  if (t === 'crash-recover') void reply(recoverCrashTransaction);
   if (t === 'fence-rows')
     void reply(async () =>
       fenced === undefined ? [] : rowsOf(fenced.replica),

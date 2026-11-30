@@ -176,8 +176,13 @@ const probe = (page: Page): Promise<LocalAuthorityProbe> =>
 const close = (page: Page) =>
   page.evaluate(async () => (await window.localAuthorityTest.ready).close());
 
-const replicaFile = `/${LOCAL_AUTHORITY_DATABASE}.db`;
-const authorityFile = '/local-authority.db';
+// The replica keeps its truncated journal (§5.3); the authority sibling
+// journals in DELETE mode and keeps none.
+const poolFiles = [
+  `/${LOCAL_AUTHORITY_DATABASE}.db`,
+  `/${LOCAL_AUTHORITY_DATABASE}.db-journal`,
+  '/local-authority.db',
+];
 
 test('an OPFS local authority serves rounds, survives reload, and attaches to the HTTP server', async () => {
   const browser = await chromium.launch();
@@ -199,7 +204,7 @@ test('an OPFS local authority serves rounds, survives reload, and attaches to th
     expect(await localTasks(page)).toEqual(['local-1', 'local-2']);
     expect(remoteTasks('p-reload')).toEqual([]);
     const local = await probe(page);
-    expect(local.files).toEqual([replicaFile, authorityFile]);
+    expect(local.files).toEqual(poolFiles);
     expect(local.authorityTables).toContain('tasks');
     expect(local.authorityTables).toContain('sync_local_authority');
 
@@ -254,7 +259,7 @@ test('an OPFS local authority serves rounds, survives reload, and attaches to th
       'remote-5',
     ]);
     const attached = await probe(page);
-    expect(attached.files).toEqual([replicaFile, authorityFile]);
+    expect(attached.files).toEqual(poolFiles);
     expect(attached.authorityTables).toEqual(['sync_local_authority']);
     expect(errors).toEqual([]);
     await close(page);
@@ -292,7 +297,7 @@ test('a follower tab reaches the leader authority, and a handover reopens it', a
       async () => (await window.localAuthorityTest.ready).role === 'leader',
     );
     expect(await state(follower)).toBe('local');
-    expect((await probe(follower)).files).toEqual([replicaFile, authorityFile]);
+    expect((await probe(follower)).files).toEqual(poolFiles);
     await write(follower, 'p-tabs', ['leader-3']);
     expect(await localTasks(follower)).toEqual([
       'follower-2',
