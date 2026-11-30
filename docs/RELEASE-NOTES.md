@@ -1,5 +1,45 @@
 # Syncular release notes
 
+## 0.110.1 release notes
+
+**The OPFS replica commits with four flushes instead of six
+(SYNCULAR-WINDOWS-SQLITE-IMPORT-001).** Under `DELETE` journaling a commit on
+the `opfs-sahpool` replica made six `FileSystemSyncAccessHandle.flush()`
+calls: three `xSync` calls, plus the SAH pool's flush of the journal's slot
+header on create and on delete and its flush when SQLite closed the journal.
+SPEC §5.3 stated four, counting `xSync` only. A web app's Windows clinic PCs
+with endpoint protection on 0.110.0 spent 4.8 to 9.6 s in one image's commits
+against 0.3 to 2.3 s of writing. `openPersistentWasmDatabase` now opens the
+replica with `journal_mode=TRUNCATE` (`synchronous=FULL` unchanged), which
+keeps the journal open and truncates it at commit: four flushes per commit,
+the commit point being the journal's synced truncation. With every flush held
+longer (`bench/src/image-range-lane.ts --diego --small-rows`, Apple M5 Pro,
+Chromium), the import took 2.5 and 2.0 s against 3.1 and 2.6 s at 30 ms,
+45.2 s against 67.3 s at 1 s and 89.1 s against 133.2 s at 2 s, with 44
+against 66 flushes and the same commits, chunks and bytes; 1.47 s against
+1.48 s with OPFS in memory. WAL under exclusive locking made one flush per
+commit (21.2 s at 1 s) but writes every page twice and changes the database
+header so earlier releases cannot open the replica; it stays out. The SAH
+pool keeps at least four slots (the replica, its kept journal, a container
+and its journal); an open grows a pool created at the old floor of three.
+RFC 0005 containers keep `DELETE` journaling. The Rust browser client keeps
+its journal mode. SPEC §5.3 states the journal mode with a DECISION note that
+corrects the 2026-11-19 flush count. Tests:
+`packages/web-client/test/opfs-sibling.browser.test.ts` (a one-row commit
+makes four flushes, six on 0.110.0; the replica keeps a zero-length journal
+that a reopen ignores and a DELETE-mode client deletes; a pool created at
+three slots grows to four on open and carries a writing container, three on
+0.110.0; a DELETE-mode transaction cut by worker termination rolls back under
+TRUNCATE), the pool file lists in that file and
+`local-authority.browser.test.ts`, and the crash test's journal mode in
+`opfs-bootstrap.browser.test.ts`.
+
+No public Rust item changes.
+
+**Upgrading.** Nothing to do. An existing replica switches to TRUNCATE on its
+next open; an earlier release opens it again and deletes the zero-length
+journal. An app that passes `initialCapacity` below 4 gets a pool of 4 slots.
+
 ## 0.110.0 release notes
 
 **Stored images state a table's extent without a scope-index count
