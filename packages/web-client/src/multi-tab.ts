@@ -103,7 +103,7 @@ export const SECURITY_PREFLIGHT_OWNED_CODE = 'client.security_preflight_owned';
  * or result, so tabs of different builds never serve each other;
  * test/multi-tab-protocol.test.ts pins the surface's fingerprint to it.
  */
-export const MULTI_TAB_PROTOCOL_VERSION = 17;
+export const MULTI_TAB_PROTOCOL_VERSION = 18;
 
 /** What a tab must share with its leader to be served by it. */
 export interface TabIdentity {

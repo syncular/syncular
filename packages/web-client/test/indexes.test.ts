@@ -1028,7 +1028,20 @@ test('image and rows payloads report their import cost; the next payload starts 
     ],
     blocks: [[{ serverVersion: 1, values: ['n1', 'p1'] }]],
   });
-  const database = new BunClientDatabase();
+  // A file layer whose every statement spends 2 ms in one file call.
+  const database = new (class extends BunClientDatabase {
+    readonly fileIo = { ms: 0, calls: 0 };
+    override exec(sql: string, params?: readonly SqlValue[]): void {
+      this.fileIo.ms += 2;
+      this.fileIo.calls++;
+      super.exec(sql, params);
+    }
+    override query(sql: string, params?: readonly SqlValue[]): SqlRow[] {
+      this.fileIo.ms += 2;
+      this.fileIo.calls++;
+      return super.query(sql, params);
+    }
+  })();
   let unit = '';
   const client = new SyncClient({
     database,
@@ -1112,9 +1125,17 @@ test('image and rows payloads report their import cost; the next payload starts 
       importCommitMs: expect.any(Number),
       downloadMs: expect.any(Number),
     });
+    // §7.7: the file share grows with each file call of the payload's
+    // transactions; COMMIT is a file call of the commit phase.
+    const file = tasks.at(-1)!.importFile!;
+    expect(file.writeCalls).toBeGreaterThan(0);
+    expect(file.writeMs).toBe(2 * file.writeCalls);
+    expect(file.commitCalls).toBeGreaterThan(0);
+    expect(file.commitMs).toBe(2 * file.commitCalls);
     const notes = seen.filter((progress) => progress.table === 'notes');
     expect(notes[0]?.importWriteMs).toBeUndefined();
     expect(notes[0]?.importCommitMs).toBeUndefined();
+    expect(notes[0]?.importFile).toBeUndefined();
     // An inline segment downloads nothing.
     expect(notes.every((progress) => progress.downloadMs === undefined)).toBe(
       true,

@@ -160,6 +160,7 @@ class WasmClientDatabase implements ClientDatabase {
   readonly #statements = new Map<string, Oo1Statement>();
   #closed = false;
   #tx = { depth: 0 };
+  readonly fileIo = sahFileIo;
 
   constructor(
     db: Oo1Database,
@@ -418,12 +419,19 @@ const sahPools = new Map<string, Promise<SahPoolUtil>>();
 
 /**
  * Name of the DOMException a sync access handle `write`, `flush` or
- * `truncate` threw during the current statement. The sahpool VFS keeps the
- * exception in private pool state, and SQLite's own `xGetLastError` call
- * consumes it, so the binding observes the handle methods themselves.
+ * `truncate` (never `read`) threw during the current statement. The
+ * sahpool VFS keeps the exception in private pool state, and SQLite's own
+ * `xGetLastError` call consumes it, so the binding observes the handle
+ * methods themselves.
  */
 let sahErrorName: string | undefined;
 let sahErrorsObserved = false;
+/**
+ * §7.7: time inside, and count of, the sync access handle `read`, `write`,
+ * `flush` and `truncate` calls of every pool in this worker. A synchronous
+ * transaction runs no other database's statements, so its delta is its own.
+ */
+const sahFileIo = { ms: 0, calls: 0 };
 
 // SAH pools share an I/O method table within the WASM runtime. Keep the
 // installed callback alive for that runtime, including across database closes.
@@ -557,7 +565,7 @@ export async function openPersistentWasmDatabase(
       globalThis as {
         FileSystemSyncAccessHandle?: {
           prototype: Record<
-            'write' | 'flush' | 'truncate',
+            'read' | 'write' | 'flush' | 'truncate',
             (...args: never[]) => unknown
           >;
         };
@@ -565,14 +573,19 @@ export async function openPersistentWasmDatabase(
     ).FileSystemSyncAccessHandle?.prototype;
     if (!sahErrorsObserved && handle !== undefined) {
       sahErrorsObserved = true;
-      for (const method of ['write', 'flush', 'truncate'] as const) {
+      for (const method of ['read', 'write', 'flush', 'truncate'] as const) {
         const original = handle[method];
         handle[method] = function (this: object, ...args: never[]) {
+          const started = performance.now();
           try {
             return Reflect.apply(original, this, args);
           } catch (error) {
-            if (error instanceof DOMException) sahErrorName = error.name;
+            if (method !== 'read' && error instanceof DOMException)
+              sahErrorName = error.name;
             throw error;
+          } finally {
+            sahFileIo.ms += performance.now() - started;
+            sahFileIo.calls++;
           }
         };
       }

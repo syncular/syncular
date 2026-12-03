@@ -890,7 +890,9 @@ up to 65,536, and yield after each commit. Earlier committed transactions
 survive a later interruption. A SQLite image payload also reports
 `importWriteMs` (time before COMMIT: row statements with index maintenance)
 and `importCommitMs` (COMMIT and revision publication), each summed over the
-payload's transactions, and a `SEGMENT_REF` payload reports `downloadMs`
+payload's transactions. On OPFS, `importFile` reports the milliseconds and
+calls of each phase spent in `FileSystemSyncAccessHandle` file operations.
+A `SEGMENT_REF` payload reports `downloadMs`
 (segment request to last body byte) from its first import snapshot. `complete` follows checkpoint persistence
 and optimistic-state reconciliation for the round. More bootstrap pages can
 remain; use window coverage to determine whether a query is complete.

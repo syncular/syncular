@@ -314,6 +314,7 @@ const unsubscribe = handle.onProgress((progress) => {
 | `rowsProcessed` | Work inside an import transaction, including rows a failure can roll back. |
 | `downloadMs` | Set when a `SEGMENT_REF` payload moves to `import`: milliseconds from its segment request to its last body byte. Absent for an inline segment. |
 | `importWriteMs`, `importCommitMs` | Milliseconds the payload's transactions spent before their commit, and committing and publishing, summed. Present from the payload's first committed transaction. |
+| `importFile` | Browser OPFS replica only: `writeMs` and `writeCalls`, the milliseconds of `importWriteMs` spent in `FileSystemSyncAccessHandle` `read`, `write`, `flush` and `truncate` calls and the number of those calls, and `commitMs` and `commitCalls` for `importCommitMs`. A memory database reports zeros; Bun, Node and native clients omit it. When `writeMs` is close to `importWriteMs`, file writes bound the import; when it is small, row decoding and statements do. |
 | `unitRowsTotal`, `unitRowsProcessed` | The bootstrap of the unit in `unitId` as a whole, across its segments and rounds. Present from the first snapshot of a bootstrap section whose server counted the unit's rows; absent otherwise. |
 | `errorCode`, `retryDelayMs` | Set on `failed`. A scheduled background retry also sets `retryDelayMs`: 250 ms, doubling per consecutive failure up to 30,000 ms. |
 

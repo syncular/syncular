@@ -22,6 +22,18 @@ export interface SyncProgress {
   readonly importWriteMs?: number | undefined;
   /** Time committing them and publishing their changes, in ms. */
   readonly importCommitMs?: number | undefined;
+  /**
+   * Browser only: the ms of `importWriteMs` and `importCommitMs` spent in
+   * OPFS sync access handle calls, and the number of those calls.
+   */
+  readonly importFile?:
+    | {
+        readonly writeMs: number;
+        readonly writeCalls: number;
+        readonly commitMs: number;
+        readonly commitCalls: number;
+      }
+    | undefined;
   /** Time from this payload's segment request to its last byte, in ms. */
   readonly downloadMs?: number | undefined;
   readonly errorCode?: string;

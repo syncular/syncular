@@ -72,6 +72,11 @@ export interface ClientDatabase {
   openSibling?(name: string): SiblingDatabase | undefined;
   /** RFC 0005: non-creating existence probe for {@link openSibling}. */
   siblingExists?(name: string): boolean;
+  /**
+   * §7.7: running total of milliseconds spent in, and calls made to, the
+   * storage file layer. Only the browser binding measures it.
+   */
+  readonly fileIo?: { readonly ms: number; readonly calls: number };
   close(): void;
 }
 

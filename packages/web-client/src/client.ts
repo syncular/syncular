@@ -977,6 +977,7 @@ const NO_PAYLOAD: Partial<SyncProgress> = {
   rowsTotal: undefined,
   importWriteMs: undefined,
   importCommitMs: undefined,
+  importFile: undefined,
   downloadMs: undefined,
 };
 
@@ -6830,8 +6831,9 @@ export class SyncClient {
     hasRows: boolean,
     resetEpoch: number,
   ): Parameters<typeof applySqliteSegment>[5] {
-    let writeMs = 0;
-    let commitMs = 0;
+    // [ms, file ms, file calls] summed over the payload's transactions.
+    const write = [0, 0, 0];
+    const commit = [0, 0, 0];
     return {
       chunkRows: this.#chunkRows,
       clearFirst,
@@ -6843,7 +6845,9 @@ export class SyncClient {
         this.#roundProgressed?.();
       },
       transaction: (fn) => {
-        const started = performance.now();
+        const io = this.#db.fileIo;
+        const at = () => [performance.now(), io?.ms ?? 0, io?.calls ?? 0];
+        const started = at();
         let written = started;
         const result = this.#applyBatch((batch) => {
           if (
@@ -6853,15 +6857,26 @@ export class SyncClient {
             batch.table(table.name);
           const result = fn();
           this.#replayOutbox(result, false);
-          written = performance.now();
+          written = at();
           return result;
         });
-        // §7.7: a payload reports its import cost.
-        writeMs += written - started;
-        commitMs += performance.now() - written;
+        // §7.7: a payload reports its import cost and its file share.
+        const ended = at();
+        for (let i = 0; i < 3; i++) {
+          write[i]! += written[i]! - started[i]!;
+          commit[i]! += ended[i]! - written[i]!;
+        }
         this.#progress.update({
-          importWriteMs: Math.round(writeMs),
-          importCommitMs: Math.round(commitMs),
+          importWriteMs: Math.round(write[0]!),
+          importCommitMs: Math.round(commit[0]!),
+          ...(io && {
+            importFile: {
+              writeMs: Math.round(write[1]!),
+              writeCalls: write[2]!,
+              commitMs: Math.round(commit[1]!),
+              commitCalls: commit[2]!,
+            },
+          }),
         });
         return result;
       },

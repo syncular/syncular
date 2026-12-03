@@ -1,5 +1,26 @@
 # Syncular release notes
 
+## 0.111.1 release notes
+
+Browser import progress splits OPFS file time from the rest. A payload's
+`import` progress on the `opfs-sahpool` replica carries `importFile`:
+`writeMs`, `writeCalls`, `commitMs` and `commitCalls`, the milliseconds of
+`importWriteMs` and `importCommitMs` spent in
+`FileSystemSyncAccessHandle` `read`, `write`, `flush` and `truncate` calls,
+and the number of those calls. A first load whose `importWriteMs` is mostly
+`importFile.writeMs` waits on file writes; one with a small share spends its
+time decoding and inserting rows. With every handle `write()` held 2 ms
+longer (`bench/src/image-range-lane.ts --scale 0.1 --write-delay-ms 2`),
+`importWriteMs` rose by 168 ms and `importFile.writeMs` by 164 ms;
+`importCommitMs` and `importFile.commitMs` both rose by 813 ms. The bench's
+`--write-delay-ms` now holds `FileSystemSyncAccessHandle.write()` instead of
+the VFS `xWrite`, so the stall falls inside the timed call.
+
+**Upgrading.** The multi-tab protocol moves to 18, because progress forwarded
+between tabs carries `importFile`. A 0.111.0 tab and a 0.111.1 tab refuse
+each other's link until every tab runs 0.111.1; reload older tabs after
+deploying. Rust, Tauri and native clients are unchanged.
+
 ## 0.111.0 release notes
 
 Header sources can attach a fixed cause code to a retryable

@@ -16,9 +16,9 @@ import { join } from 'node:path';
 import { MULTI_TAB_PROTOCOL_VERSION } from '../src/multi-tab';
 
 const PINNED = {
-  protocol: 17,
+  protocol: 18,
   fingerprint:
-    '9baa4e37ab66f0cdf626997a676e511b682650aa91293e10bd2ff47e1733269c',
+    '8328f4efdc077f5223c20824ccf5c258bef497aa3f3cfeb785f3f0847235cb7d',
 };
 
 const ROOTS = [

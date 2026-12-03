@@ -172,6 +172,7 @@ scope.onmessage = async (event: MessageEvent) => {
         rows: number;
         writeMs: number;
         commitMs: number;
+        file?: SyncProgress['importFile'];
       }
     >();
     let current: SyncProgress | undefined;
@@ -255,6 +256,7 @@ scope.onmessage = async (event: MessageEvent) => {
         transactions.commitMs += last.commitMs;
       }
       image.commitMs = progress.importCommitMs ?? 0;
+      image.file = progress.importFile;
       const apply = applies.get(progress.segmentId);
       const spent =
         (progress.importWriteMs ?? 0) + (progress.importCommitMs ?? 0);
@@ -446,6 +448,7 @@ scope.onmessage = async (event: MessageEvent) => {
             image.last - image.first - image.writeMs - image.commitMs,
           ),
           downloadMs: Math.round(downloadMs.get(segmentId) ?? 0),
+          file: image.file,
         })),
         wasmHeapBytes: scope.__sqlite3!.wasm.heap8u().byteLength,
       },

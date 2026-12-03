@@ -6855,7 +6855,7 @@ changed between them; protocol 4 covers 0.92.0 and 0.93.0, protocol 5 covers
 protocol 8 covers 0.98.0 and 0.99.0, protocol 9 covers 0.100.0, protocol 10
 covers 0.101.0, protocol 11 covers 0.102.0, protocol 12 covers 0.103.0 and
 0.103.1, protocol 13 covers 0.103.2 and 0.104.0, protocol 14 covers 0.105.x,
-protocol 15 covers 0.106.0 and 0.106.1, protocol 16 covers 0.107.0 through 0.110.1, and protocol 17 starts with 0.111.0.
+protocol 15 covers 0.106.0 and 0.106.1, protocol 16 covers 0.107.0 through 0.110.1, protocol 17 covers 0.111.0, and protocol 18 starts with 0.111.1.
 
 **Browser leader promotion.** A follower tab that wins the leader lock starts
 its own core and announces above every epoch it has seen. Epochs are per tab:
@@ -8716,6 +8716,15 @@ rows block inside a coalesced apply transaction commits by releasing its
 savepoint; the COMMIT of the coalesced transaction belongs to no payload.
 Each counter sums its chunks or blocks and resets with the payload. Index
 maintenance is part of the row statements, so no separate index time exists.
+The browser binding on the `opfs-sahpool` VFS adds `importFile` beside
+them: `writeMs` and `writeCalls` are the whole milliseconds spent in, and
+the number of, `FileSystemSyncAccessHandle` `read`, `write`, `flush` and
+`truncate` calls during the time `importWriteMs` counts; `commitMs` and
+`commitCalls` cover the time `importCommitMs` counts. The calls include the
+replica's rollback journal and the SAH pool's own slot bookkeeping. The
+transaction is synchronous, so no other database's calls fall inside it. A
+memory database reports zeros. Bun, Node, Rust and native clients do not use
+OPFS and omit `importFile`; the Rust progress surface has no such field.
 
 `complete` is emitted only after the round has applied its section trailers
 and reconciled the optimistic read model. It means the round completed, not that

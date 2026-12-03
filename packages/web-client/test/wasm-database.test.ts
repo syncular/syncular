@@ -57,3 +57,11 @@ test('sqlite-wasm meets the SQLite 3.38 floor of the TypeScript core', async () 
   expect(db.query(`SELECT '["a","b"]'->>1 AS v`)).toEqual([{ v: 'b' }]);
   db.close();
 });
+
+test('a memory database spends no time in OPFS file calls (§7.7)', async () => {
+  const db = await openWasmDatabase();
+  db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY)');
+  db.transaction(() => db.exec('INSERT INTO t(id) VALUES(?)', [1]));
+  expect(db.fileIo).toEqual({ ms: 0, calls: 0 });
+  db.close();
+});

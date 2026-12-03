@@ -134,13 +134,18 @@ Flags that emulate a slower device:
   flush. That covers SQLite's `xSync` calls and the SAH pool's own flushes
   when it records, closes and clears a file. Until 2026-11-30 the lane held
   `xSync` only, three of the six flushes a `DELETE`-journal commit made.
+- `--write-delay-ms <n>`: holds every `FileSystemSyncAccessHandle.write()`
+  `n` ms longer. Until 2026-12-03 the lane held the VFS `xWrite` instead,
+  outside the handle call, so the client's `importFile` did not count the
+  stall.
 
 Each run reports the import time, `cpuProbeMs` (a fixed loop in the worker,
 which shows the throttle took effect), the `xSync` and `flush()` counts and
 times, the read
 lag of a 50 ms worker timer, and `perImage`: per range image its rows,
 transactions, largest transaction, `importWriteMs`, `importCommitMs`, wall
-time, and the `downloadMs` of its segment. A run with `--sync-delay-ms`
+time, the `downloadMs` of its segment, and `importFile`, the file share of
+the two import counters (SPEC §7.7). A run with `--sync-delay-ms`
 blocks the worker inside each flush, so the downloads that run on the same
 worker report longer times too.
 

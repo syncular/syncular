@@ -26,12 +26,14 @@
  * `--sync-delay-ms` holds every `FileSystemSyncAccessHandle.flush()` that long
  * on top of its own time, the way a slow disk or a scanning antivirus stretches
  * a flush: SQLite's `xSync` calls and the SAH pool's own flushes when it
- * records, closes and clears a file. `--write-delay-ms`
- * holds every VFS `xWrite` that long, the way such a disk stretches each write.
+ * records, closes and clears a file. `--write-delay-ms` holds every
+ * `FileSystemSyncAccessHandle.write()` that long, the way such a disk
+ * stretches each write.
  * `perImage` lists each image apply: rows, chunks, the largest chunk, the
  * write and post-callback time of its chunks, its wall time from the first progress
  * to the last chunk, the time between chunk commits outside them, and the
- * download time of its segment; `vfs` totals the `xWrite` and `xSync` calls
+ * download time of its segment, and the client's `importFile` progress (SPEC
+ * §7.7); `vfs` totals the `xWrite` and `xSync` calls
  * and the `flush()` calls inside `COMMIT` and outside it and per file kind (`main` and `journal`: a
  * file that ever takes a write shorter than a page or off a page boundary is a
  * rollback journal). `firstCommitMs` is when each table's first chunk
@@ -220,7 +222,7 @@ const vendor = dirname(
 );
 // Exposes the module so the worker can read the wasm heap size, and wraps
 // the xWrite and xSync of every VFS file (replica and journal) and every sync
-// access handle flush() to count them per stage, and holds each xWrite
+// access handle flush() to count them per stage, and holds each handle write()
 // writeDelayMs and each flush() syncDelayMs longer.
 const shim = `
 import realInit from '/vendor/index.mjs';
@@ -231,6 +233,12 @@ export default async function init(config) {
   const totals = (globalThis.__vfs = { commit: false, inCommit: stage(), outside: stage(), files: {} });
   const proto = globalThis.FileSystemSyncAccessHandle.prototype;
   const flush = proto.flush;
+  const handleWrite = proto.write;
+  proto.write = function (...args) {
+    const started = performance.now();
+    try { return handleWrite.apply(this, args); }
+    finally { while (performance.now() - started < ${writeDelayMs}); }
+  };
   proto.flush = function () {
     const started = performance.now();
     try { return flush.call(this); }
@@ -254,7 +262,6 @@ export default async function init(config) {
       const started = performance.now();
       try { return write(file, source, bytes, offset); }
       finally {
-        while (performance.now() - started < ${writeDelayMs});
         const into = totals.commit ? totals.inCommit : totals.outside;
         into.writeMs += performance.now() - started;
         into.writeCalls++;

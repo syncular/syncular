@@ -17,6 +17,17 @@
 export const changelog = [
   {
     date: '2026-12-03',
+    title: 'Import progress separates OPFS file time',
+    body: 'On the browser OPFS replica, import progress carries `importFile`: the milliseconds and number of `FileSystemSyncAccessHandle` calls inside `importWriteMs` and `importCommitMs`. A slow first load now shows whether file writes or row work took the time.',
+    links: [
+      {
+        href: '/platform-web-realtime/#sync-progress',
+        label: 'Sync progress',
+      },
+    ],
+  },
+  {
+    date: '2026-12-03',
     title: 'Header refusals carry a cause code',
     body: 'A header source can attach a fixed cause code to sync.auth_required. The code reaches round results, progress, diagnostics, and failures during native WebSocket handshakes. The error omits credentials and exception text.',
     links: [
