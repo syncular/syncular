@@ -348,9 +348,15 @@ on any host.
   attempt asks the source again, so no host resends unchanged headers in a
   loop.
 - **A failed answer.** A source that fails, or answers no headers, fails the
-  request with the retryable `sync.auth_required` and `causeKind`
-  `header_source`. The message is static; the source's own error never
-  reaches the message or the details.
+  request before it sends headers, with the retryable `sync.auth_required`
+  and `details.causeKind` set to `header_source`. A header refusal can
+  include one fixed cause code of at most 64 bytes matching
+  `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`. The host API validates the code
+  when it constructs the refusal. Every reader of a flight receives its
+  refusal. The client includes `details.cause` when the refusal carries a
+  code. A causeless refusal has only `details.causeKind`. The message is
+  static. The client excludes header values and source error text from error
+  messages and details.
 
 Each host provides the source where its credentials live:
 
@@ -358,8 +364,10 @@ Each host provides the source where its credentials live:
   transports (`httpSyncTransport`, `httpSegmentDownloader`,
   `httpBlobTransport`, `httpRemoteOperationTransport`) is a fixed header set
   or a function `(rejected?) => headers | Promise<headers>`. Transports built
-  on one function share its flights. A fixed set is never asked again, so a
-  401 surfaces `sync.auth_required` at once. Browser WebSockets carry no
+  on one function share its flights. Throw `HeaderRefusal` to refuse with
+  an optional cause code. Other thrown errors produce causeless refusals.
+  A fixed set is never asked again, so a 401 surfaces `sync.auth_required`
+  at once. Browser WebSockets carry no
   headers; their realtime authenticates through `realtimeUrl` (cookie or
   ticket).
 - **Worker-hosted clients.** The source runs inside the worker: the app's
@@ -369,13 +377,16 @@ Each host provides the source where its credentials live:
   state from a page asks that page itself, only when a request needs it.
 - **Tauri.** The host app's Rust code provides the source in the plugin
   configuration (`SyncularConfig`); the native transport calls it on the
-  request thread. No JavaScript runs on this path.
+  request thread. Its `HeaderSource` returns the header set or a
+  `HeaderRefusal`. No JavaScript runs on this path.
 - **FFI hosts** (Swift, Kotlin, Flutter, React Native). The questions go
   through a header channel of their own, apart from the `poll_event` stream.
   `syncular_client_poll_headers(handle, timeout_ms)` returns the next
   question, `{"requestId":n,"rejected":headers|null,"clientId":…,"round":n|null,"target":…}`, and
   `syncular_client_provide_headers(handle, request_id, headers_json)` answers
-  it with a header object, or `null` when the host has none. Neither entry
+  it with a header object, `null` when the host has none, or
+  `{"refused":{"cause":"<code>"}}` for a refusal with a cause. An invalid
+  cause code makes the answer fail with `sync.invalid_request`. Neither entry
   point takes the client lock, so the host answers while a command waits on
   the transport. The wait is bounded by a fixed 30-second limit that is not
   configurable. Past it the request fails with the retryable
@@ -956,7 +967,10 @@ browser reports a missing connection, DNS, TLS, and CORS failure alike),
 `status` (with `httpStatus`, when the server sent no JSON error code), or
 `unknown`. Every transport raises `sync.auth_required` with
 `header_source` when the header source failed, gave no headers, or (FFI)
-did not answer within its bound. A host detects a missing connection from `code` and
+did not answer within its bound. Failed round progress and diagnostics
+preserve `causeKind` and the optional validated `cause` for header
+refusals. Realtime handshake failures preserve the same error details.
+A host detects a missing connection from `code` and
 `causeKind`: `network` or `timeout` from a browser transport, and
 `connect`, `tls`, or `transport.timeout` from the native transport.
 
@@ -8571,8 +8585,10 @@ Diagnostics remains a protected operation during security preflight because
 table and unit evidence belongs to the quarantined replica.
 
 A failed round's `lastRound` and terminal progress MAY carry `causeKind`
-from §1.8 and `httpStatus`. The client copies `causeKind` only when the
+from §1.8, `cause`, and `httpStatus`. The client copies `causeKind` only when the
 failure's structured details contain a member of the closed §1.8 vocabulary.
+It copies `cause` only for `sync.auth_required` with `causeKind`
+`header_source` and a cause code that meets §1.1.
 It copies `httpStatus` only for `status`, `body`, or `redirect` and only when
 the value is an integer from 100 through 599. Other detail keys, invalid
 causes, raw exceptions, and response bodies do not enter either snapshot.
@@ -8705,7 +8721,7 @@ maintenance is part of the row statements, so no separate index time exists.
 and reconciled the optimistic read model. It means the round completed, not that
 all units have finished bootstrap. `failed` carries a static `errorCode`
 and retains the last observed counters; processed rows may have rolled back.
-It also carries the bounded `causeKind` and `httpStatus` described above when
+It also carries the bounded `causeKind`, `cause`, and `httpStatus` described above when
 the failed round provides them.
 When the failed round scheduled a background retry intent, `failed` also
 carries `retryDelayMs`, the intent's `delayMs`: 250 ms after the first

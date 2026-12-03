@@ -21,7 +21,7 @@
 //! wire fixes therefore reach FFI, Tauri, and future Rust hosts together.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use crate::{
@@ -208,18 +208,62 @@ pub struct HeaderContext {
     pub target: HeaderTarget,
 }
 
-type HeaderRead = dyn Fn(&HeaderContext, Option<&[(String, String)]>) -> Result<Vec<(String, String)>, TransportError>
-    + Send
-    + Sync;
+/// A host's refusal to supply headers. It can carry one fixed cause code.
+#[derive(Debug)]
+pub struct HeaderRefusal(Option<String>);
+
+impl HeaderRefusal {
+    pub fn unavailable() -> Self {
+        Self(None)
+    }
+
+    /// Rejects an invalid cause code with `sync.invalid_request`.
+    pub fn cause(code: impl Into<String>) -> Result<Self, TransportError> {
+        let code = code.into();
+        if !valid_header_cause(&code) {
+            return Err(TransportError::new(
+                "sync.invalid_request",
+                "invalid header refusal cause code",
+            ));
+        }
+        Ok(Self(Some(code)))
+    }
+
+    fn into_transport_error(self) -> TransportError {
+        let mut error = TransportError::new(
+            "sync.auth_required",
+            "the host header source gave no headers",
+        );
+        let mut details = serde_json::json!({ "causeKind": "header_source" });
+        if let Some(cause) = self.0 {
+            details["cause"] = cause.into();
+        }
+        error.details = Some(details);
+        error
+    }
+}
+
+pub(crate) fn valid_header_cause(code: &str) -> bool {
+    code.len() <= 64
+        && code.contains('.')
+        && code.split('.').all(|segment| {
+            let mut bytes = segment.bytes();
+            bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+                && bytes
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+}
+
+type HeaderResult = Result<Vec<(String, String)>, TransportError>;
+type HeaderRead = dyn Fn(&HeaderContext, Option<&[(String, String)]>) -> HeaderResult + Send + Sync;
 
 /// Where a Rust host transport reads its request headers (auth, actor and
 /// project ids, per-round trace headers). The transport calls it before every
-/// host-authenticated HTTP request and every realtime handshake; a signed URL
+/// host-authenticated HTTP request and every realtime handshake. A signed URL
 /// never carries them. It receives the request's [`HeaderContext`] and `None`
-/// for an ordinary read, or the headers the server just answered 401 to for a
-/// refresh. A source that answers `None` has no headers to give, and the
-/// request fails with the retryable `sync.auth_required`
-/// (`causeKind: "header_source"`) before any network I/O.
+/// for an ordinary read, or the headers the server answered 401 to for a
+/// refresh. A [`HeaderRefusal`] fails the request with retryable
+/// `sync.auth_required` (`causeKind: "header_source"`) before sending it.
 ///
 /// Concurrent reads of one client and round share one in-flight call, with
 /// the first reader's context. Ordinary reads and refreshes fly separately,
@@ -233,29 +277,7 @@ type FlightKey = (String, Option<u64>, bool);
 
 struct HeaderFlights {
     read: Box<HeaderRead>,
-    /// Running flights, and landed ones whose joined readers have yet to
-    /// collect the outcome.
-    state: Mutex<std::collections::HashMap<FlightKey, HeaderFlight>>,
-    landed: Condvar,
-}
-
-#[derive(Default)]
-struct HeaderFlight {
-    running: bool,
-    landings: u64,
-    /// Readers waiting for the running call to land.
-    joined: usize,
-    /// The outcome of the last call that landed.
-    outcome: Option<Result<Vec<(String, String)>, TransportError>>,
-}
-
-fn header_source_error() -> TransportError {
-    let mut error = TransportError::new(
-        "sync.auth_required",
-        "the host header source gave no headers",
-    );
-    error.details = Some(serde_json::json!({ "causeKind": "header_source" }));
-    error
+    state: Mutex<std::collections::HashMap<FlightKey, Arc<OnceLock<HeaderResult>>>>,
 }
 
 impl std::fmt::Debug for HeaderSource {
@@ -266,13 +288,16 @@ impl std::fmt::Debug for HeaderSource {
 
 impl HeaderSource {
     pub fn new(
-        read: impl Fn(&HeaderContext, Option<&[(String, String)]>) -> Option<Vec<(String, String)>>
+        read: impl Fn(
+                &HeaderContext,
+                Option<&[(String, String)]>,
+            ) -> Result<Vec<(String, String)>, HeaderRefusal>
             + Send
             + Sync
             + 'static,
     ) -> Self {
         Self::from_read(Box::new(move |context, rejected| {
-            read(context, rejected).ok_or_else(header_source_error)
+            read(context, rejected).map_err(HeaderRefusal::into_transport_error)
         }))
     }
 
@@ -280,7 +305,6 @@ impl HeaderSource {
         Self(Arc::new(HeaderFlights {
             read,
             state: Mutex::default(),
-            landed: Condvar::new(),
         }))
     }
 
@@ -294,47 +318,32 @@ impl HeaderSource {
         let flights = &self.0;
         let key = (context.client_id.clone(), context.round, rejected.is_some());
         let mut state = flights.state.lock().expect("header source lock");
-        let flight = state.entry(key.clone()).or_default();
-        if flight.running {
-            let landing = flight.landings;
-            flight.joined += 1;
-            while state[&key].landings == landing {
-                state = flights.landed.wait(state).expect("header source wait");
-            }
-            let flight = state.get_mut(&key).expect("a joined flight stays");
-            flight.joined -= 1;
-            let outcome = flight
-                .outcome
-                .clone()
-                .expect("a landed flight has an outcome");
-            if flight.joined == 0 && !flight.running {
-                state.remove(&key);
-            }
-            return outcome;
+        if let Some(flight) = state.get(&key).cloned() {
+            drop(state);
+            return flight.wait().clone();
         }
-        flight.running = true;
+        let flight = Arc::new(OnceLock::new());
+        state.insert(key.clone(), Arc::clone(&flight));
         drop(state);
         // A panicking source still lands its flight, so joined readers wake
         // before the panic resumes on this thread.
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (flights.read)(context, rejected)
         }));
-        let outcome = match &read {
-            Ok(outcome) => outcome.clone(),
-            Err(_) => Err(header_source_error()),
+        let (outcome, panic) = match read {
+            Ok(outcome) => (outcome, None),
+            Err(panic) => (
+                Err(HeaderRefusal::unavailable().into_transport_error()),
+                Some(panic),
+            ),
         };
         let mut state = flights.state.lock().expect("header source lock");
-        let flight = state.get_mut(&key).expect("a running flight stays");
-        flight.running = false;
-        if flight.joined == 0 {
-            state.remove(&key);
-        } else {
-            flight.landings += 1;
-            flight.outcome = Some(outcome.clone());
-            flights.landed.notify_all();
-        }
+        state.remove(&key);
         drop(state);
-        if let Err(panic) = read {
+        if Arc::strong_count(&flight) > 1 {
+            flight.set(outcome.clone()).expect("flight lands once");
+        }
+        if let Some(panic) = panic {
             std::panic::resume_unwind(panic);
         }
         outcome
@@ -387,15 +396,11 @@ pub struct HeaderQuestions {
     answered: Condvar,
 }
 
-/// A host's answer: headers, or `None` when it has none.
-type HeaderAnswer = Option<Vec<(String, String)>>;
-
 #[derive(Default)]
 struct QuestionState {
     next_id: u64,
-    /// Open questions by id: the deadline, and `Some` once answered
-    /// (`Some(None)`: the host has no headers).
-    open: std::collections::HashMap<u64, (i64, Option<HeaderAnswer>)>,
+    /// Open questions by id: the deadline, and `Some` once answered.
+    open: std::collections::HashMap<u64, (i64, Option<HeaderResult>)>,
     closed: bool,
 }
 
@@ -441,17 +446,16 @@ impl HeaderQuestions {
                     ));
                 }
                 if let Some((_, Some(_))) = state.open.get(&id) {
-                    let answer = state
+                    return state
                         .open
                         .remove(&id)
                         .and_then(|(_, answer)| answer)
-                        .flatten();
-                    return answer.ok_or_else(header_source_error);
+                        .expect("an answered question has an outcome");
                 }
                 let now = (questions.clock)();
                 if now >= deadline {
                     state.open.remove(&id);
-                    return Err(header_source_error());
+                    return Err(HeaderRefusal::unavailable().into_transport_error());
                 }
                 state = questions
                     .answered
@@ -462,32 +466,46 @@ impl HeaderQuestions {
         }))
     }
 
-    /// Answer question `id` with `headers`: an object of string values, or
-    /// `null` when the host cannot produce headers. An answer to an unknown
-    /// or expired id is ignored.
+    /// Answer question `id` with an object of string values, `null`, or
+    /// `{"refused":{"cause":"<code>"}}`. Ignore an answer to a closed question.
     pub fn provide(&self, id: u64, headers: &serde_json::Value) -> Result<(), TransportError> {
         let invalid = || {
             TransportError::new(
                 "sync.invalid_request",
-                "provided headers must be an object of string values or null",
+                "header answer must be a header object, null, or a refusal with a cause code",
             )
         };
         let headers = match headers {
-            serde_json::Value::Null => None,
-            serde_json::Value::Object(map) => Some(
-                map.iter()
-                    .map(|(name, value)| {
-                        value
-                            .as_str()
-                            .map(|value| (name.clone(), value.to_owned()))
-                            .ok_or_else(invalid)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
+            serde_json::Value::Null => Err(HeaderRefusal::unavailable().into_transport_error()),
+            serde_json::Value::Object(map)
+                if map.get("refused").is_some_and(serde_json::Value::is_object) =>
+            {
+                let refusal = map["refused"].as_object().expect("refusal object");
+                if map.len() != 1 || refusal.len() != 1 {
+                    return Err(invalid());
+                }
+                let code = refusal
+                    .get("cause")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(invalid)?;
+                Err(HeaderRefusal::cause(code)?.into_transport_error())
+            }
+            serde_json::Value::Object(map) => Ok(map
+                .iter()
+                .map(|(name, value)| {
+                    value
+                        .as_str()
+                        .map(|value| (name.clone(), value.to_owned()))
+                        .ok_or_else(invalid)
+                })
+                .collect::<Result<Vec<_>, _>>()?),
             _ => return Err(invalid()),
         };
         let mut state = self.state.lock().expect("header questions lock");
-        if let Some((_, slot)) = state.open.get_mut(&id) {
+        if let Some((deadline, slot @ None)) = state.open.get_mut(&id) {
+            if (self.clock)() >= *deadline {
+                return Ok(());
+            }
             *slot = Some(headers);
             self.answered.notify_all();
         }
@@ -4384,7 +4402,7 @@ mod tests {
             });
             entered_rx.recv().unwrap();
             owner.set_header_source(HeaderSource::new(|_, _| {
-                Some(vec![("authorization".into(), "Bearer rotated".into())])
+                Ok(vec![("authorization".into(), "Bearer rotated".into())])
             }));
             assert!(owner.take_inbound().is_empty());
             if cancelled {
@@ -4748,7 +4766,7 @@ mod tests {
             let mut transport =
                 HostTransport::from_config(&serde_json::json!({ "baseUrl": base })).unwrap();
             transport.set_header_source(HeaderSource::new(|_, _| {
-                Some(vec![("authorization".into(), "Bearer test".into())])
+                Ok(vec![("authorization".into(), "Bearer test".into())])
             }));
             let mut updates = Vec::new();
             let mut progress = |bytes| updates.push(bytes);
@@ -4835,7 +4853,7 @@ mod tests {
                 .unwrap();
                 if credentials == "headers" {
                     transport.set_header_source(HeaderSource::new(|_, _| {
-                        Some(vec![("authorization".into(), "Bearer secret".into())])
+                        Ok(vec![("authorization".into(), "Bearer secret".into())])
                     }));
                 }
                 let error = transport.blob_download("sha256:test", None).unwrap_err();
@@ -4931,7 +4949,7 @@ mod tests {
             let mut transport = HostTransport::from_config(&config).unwrap();
             if credential == "headers" {
                 transport.set_header_source(HeaderSource::new(|_, _| {
-                    Some(vec![("authorization".into(), "Bearer secret".into())])
+                    Ok(vec![("authorization".into(), "Bearer secret".into())])
                 }));
             }
             let result = transport.realtime_connect("c1");
@@ -5167,7 +5185,7 @@ mod tests {
             seen.push(context.clone());
             let mut headers = bearer(&(seen.len() - 1).to_string());
             headers.push(("sentry-trace".into(), format!("trace-{}", seen.len() - 1)));
-            Some(headers)
+            Ok(headers)
         }));
         transport.set_client_id("c1");
         transport.set_round(Some(7));
@@ -5232,31 +5250,76 @@ mod tests {
     }
 
     #[test]
-    fn a_source_without_headers_fails_before_the_network() {
+    fn header_refusal_fails_before_the_network() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let mut transport =
             HostTransport::from_config(&serde_json::json!({ "baseUrl": base })).unwrap();
-        transport.set_header_source(HeaderSource::new(|_, _| None));
-        for error in [
-            transport.sync(b"sync").unwrap_err(),
-            transport
-                .blob_upload("sha256:test", b"blob", None)
-                .unwrap_err(),
-            transport.realtime_connect("c1").unwrap_err(),
-        ] {
-            assert_eq!(error.code, "sync.auth_required");
-            assert_eq!(error.message, "the host header source gave no headers");
-            assert_eq!(
-                error.details,
-                Some(serde_json::json!({ "causeKind": "header_source" }))
-            );
+        for cause in [None, Some("auth.native_session.os_locked_wait")] {
+            transport.set_header_source(HeaderSource::new(move |_, _| {
+                Err(cause.map_or_else(HeaderRefusal::unavailable, |code| {
+                    HeaderRefusal::cause(code).unwrap()
+                }))
+            }));
+            let mut details = serde_json::json!({ "causeKind": "header_source" });
+            if let Some(cause) = cause {
+                details["cause"] = cause.into();
+            }
+            for error in [
+                transport.sync(b"sync").unwrap_err(),
+                transport
+                    .blob_upload("sha256:test", b"blob", None)
+                    .unwrap_err(),
+                transport.realtime_connect("c1").unwrap_err(),
+            ] {
+                assert_eq!(error.code, "sync.auth_required");
+                assert_eq!(error.message, "the host header source gave no headers");
+                assert_eq!(error.details.as_ref(), Some(&details));
+            }
         }
         assert!(
             matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
             "no request reaches the server"
         );
+    }
+
+    #[test]
+    fn header_refusal_after_a_401_stops_the_http_request_and_realtime_handshake() {
+        for target in [HeaderTarget::Sync, HeaderTarget::Realtime] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let unused = listener.try_clone().unwrap();
+            let server = answer(listener, vec![401]);
+            let mut transport =
+                HostTransport::from_config(&serde_json::json!({ "baseUrl": base })).unwrap();
+            transport.set_header_source(HeaderSource::new(move |context, rejected| {
+                assert_eq!(context.target, target);
+                if let Some(rejected) = rejected {
+                    assert_eq!(rejected, bearer("secret-credential"));
+                    return Err(HeaderRefusal::cause("auth.context_closed").unwrap());
+                }
+                Ok(bearer("secret-credential"))
+            }));
+            let error = if target == HeaderTarget::Sync {
+                transport.sync(b"sync").unwrap_err()
+            } else {
+                transport.realtime_connect("c1").unwrap_err()
+            };
+            assert_eq!(error.code, "sync.auth_required");
+            assert!(!format!("{error:?}").contains("secret-credential"));
+            assert_eq!(
+                error.details,
+                Some(serde_json::json!({
+                    "causeKind": "header_source", "cause": "auth.context_closed"
+                }))
+            );
+            assert!(server.join().unwrap()[0].contains("authorization: bearer secret-credential"));
+            unused.set_nonblocking(true).unwrap();
+            assert!(
+                matches!(unused.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        }
     }
 
     #[test]
@@ -5273,7 +5336,7 @@ mod tests {
                 HostTransport::from_config(&serde_json::json!({ "baseUrl": base })).unwrap();
             transport.set_header_source(HeaderSource::new(move |_, rejected| {
                 seen.lock().unwrap().push(rejected.map(<[_]>::to_vec));
-                Some(bearer(if rejected.is_none() || stale {
+                Ok(bearer(if rejected.is_none() || stale {
                     "stale"
                 } else {
                     "fresh"
@@ -5334,7 +5397,7 @@ mod tests {
             HostTransport::from_config(&serde_json::json!({ "baseUrl": base })).unwrap();
         transport.set_header_source(HeaderSource::new(move |_, rejected| {
             seen.lock().unwrap().push(rejected.map(<[_]>::to_vec));
-            Some(bearer(if rejected.is_none() { "stale" } else { "fresh" }))
+            Ok(bearer(if rejected.is_none() { "stale" } else { "fresh" }))
         }));
         transport.realtime_connect("c1").unwrap();
         assert_eq!(*reads.lock().unwrap(), vec![None, Some(bearer("stale"))]);
@@ -5343,17 +5406,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_of_one_round_share_a_flight_and_other_rounds_and_replicas_fly_alone() {
+    fn header_refusal_is_shared_only_by_joined_readers() {
         let (entered_tx, entered) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let released = Mutex::new(released);
         let calls = Arc::new(AtomicU64::new(0));
         let counted = calls.clone();
+        let causes = [
+            "auth.os_locked",
+            "auth.context_closed",
+            "auth.transport_unavailable",
+            "auth.service_unavailable",
+        ];
         let source = HeaderSource::new(move |_, _| {
             let call = counted.fetch_add(1, Ordering::SeqCst);
             entered_tx.send(()).unwrap();
             released.lock().unwrap().recv().unwrap();
-            Some(bearer(&call.to_string()))
+            Err(HeaderRefusal::cause(causes[call as usize]).unwrap())
         });
         let read = |client: &str, round: u64, target, rejected: Option<Vec<(String, String)>>| {
             let source = source.clone();
@@ -5362,7 +5431,7 @@ mod tests {
                 round: Some(round),
                 target,
             };
-            std::thread::spawn(move || source.read(&context, rejected.as_deref()).unwrap())
+            std::thread::spawn(move || source.read(&context, rejected.as_deref()).unwrap_err())
         };
         let first = read("c1", 1, HeaderTarget::Sync, None);
         entered.recv().unwrap();
@@ -5387,18 +5456,23 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let key = ("c1".to_owned(), Some(1), false);
-        while source.0.state.lock().unwrap()[&key].joined < 2 {
+        while Arc::strong_count(&source.0.state.lock().unwrap()[&key]) < 4 {
             std::thread::yield_now();
         }
         for _ in 0..4 {
             release.send(()).unwrap();
         }
-        assert_eq!(first.join().unwrap(), bearer("0"));
+        let error = first.join().unwrap();
+        assert_eq!(error.code, "sync.auth_required");
+        assert_eq!(error.details.as_ref().unwrap()["cause"], causes[0]);
         for reader in joined {
-            assert_eq!(reader.join().unwrap(), bearer("0"));
+            assert_eq!(reader.join().unwrap().details, error.details);
         }
         for (call, reader) in others.into_iter().enumerate() {
-            assert_eq!(reader.join().unwrap(), bearer(&(call + 1).to_string()));
+            assert_eq!(
+                reader.join().unwrap().details.unwrap()["cause"],
+                causes[call + 1]
+            );
         }
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(
@@ -5659,7 +5733,7 @@ mod local_authority_tests {
                 "the local authority served the round"
             );
             let error = client.connect_realtime(&mut transport).unwrap_err();
-            assert!(error.starts_with("sync.invalid_request:"), "{error}");
+            assert_eq!(error.code, "sync.invalid_request");
 
             transport.attach_local_authority().expect("attach");
             assert_eq!(transport.local_authority_state(), Some("attached"));
@@ -5693,6 +5767,28 @@ mod header_question_tests {
             client_id: "c1".into(),
             round: None,
             target: HeaderTarget::Realtime,
+        }
+    }
+
+    #[test]
+    fn header_refusal_rejects_an_invalid_code_at_construction() {
+        let boundary = format!("a.{}", "b".repeat(62));
+        assert!(HeaderRefusal::cause(boundary.as_str()).is_ok());
+        for code in [
+            "",
+            "one",
+            "auth.Signed_out",
+            "auth..closed",
+            "auth.1closed",
+            "auth.é",
+            "auth.closed\n",
+            "private source exception",
+            &format!("{boundary}b"),
+        ] {
+            let error = HeaderRefusal::cause(code).unwrap_err();
+            assert_eq!(error.code, "sync.invalid_request");
+            assert_eq!(error.message, "invalid header refusal cause code");
+            assert!(error.details.is_none());
         }
     }
 

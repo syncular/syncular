@@ -312,7 +312,7 @@ impl BenchTransport {
                 })
                 .collect::<Result<_, _>>()?;
             inner.set_header_source(syncular_client::native_transport::HeaderSource::new(
-                move |_, _| Some(headers.clone()),
+                move |_, _| Ok(headers.clone()),
             ));
         }
         Ok(BenchTransport {

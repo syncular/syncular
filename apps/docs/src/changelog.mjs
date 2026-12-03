@@ -16,6 +16,17 @@
 /** @type {readonly ChangelogEntry[]} */
 export const changelog = [
   {
+    date: '2026-12-03',
+    title: 'Header refusals carry a cause code',
+    body: 'A header source can attach a fixed cause code to sync.auth_required. The code reaches round results, progress, diagnostics, and failures during native WebSocket handshakes. The error omits credentials and exception text.',
+    links: [
+      {
+        href: '/guide-auth/#header-refusal-causes',
+        label: 'Header refusal causes',
+      },
+    ],
+  },
+  {
     date: '2026-11-30',
     title: 'The OPFS replica commits with four flushes instead of six',
     body: 'The web client’s OPFS replica deleted its rollback journal after every commit, and the SAH pool flushed the journal’s slot when it created and deleted it and flushed the journal when SQLite closed it: six `FileSystemSyncAccessHandle.flush()` calls per commit. On Windows browsers with endpoint protection one image’s commits took 4.8 to 9.6 s. The replica now truncates the journal instead (`journal_mode=TRUNCATE`, `synchronous=FULL`): four flushes per commit at the same durability. With every flush held 1 s longer, 154,569 catalogue rows import in 45.2 s against 67.3 s. Earlier releases open the replica unchanged, and the pool grows to at least four slots on open.',

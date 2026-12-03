@@ -125,7 +125,7 @@ tauri-plugin-syncular = { version = "0.0.0", features = ["native-transport"] }
 
 ```rust
 use tauri::Manager;
-use tauri_plugin_syncular::transport::HeaderSource;
+use tauri_plugin_syncular::transport::{HeaderRefusal, HeaderSource};
 use tauri_plugin_syncular::SyncularConfig;
 
 tauri::Builder::default()
@@ -139,8 +139,9 @@ tauri::Builder::default()
             header_source: Some(HeaderSource::new(|context, rejected| {
                 // `rejected` is the header set the server just answered 401
                 // to: refresh the session before answering.
-                let token = current_bearer(rejected.is_some())?;
-                Some(vec![("authorization".into(), format!("Bearer {token}"))])
+                let token = current_bearer(rejected.is_some())
+                    .ok_or_else(HeaderRefusal::unavailable)?;
+                Ok(vec![("authorization".into(), format!("Bearer {token}"))])
             })),
             db_path,
             auto_sync: true,
@@ -160,10 +161,11 @@ surfaces `sync.auth_required`. `context` carries the `client_id`, the
 `round` (the progress `attempt` of the sync round in flight, `None` outside
 one) and the `target` (`Sync`, `Segment`, `Blob`, `Realtime`), so per-round
 trace headers such as `sentry-trace` stay with their round. Concurrent
-requests of one client and round share one call. Returning
-`None` fails the request with the retryable `sync.auth_required`
-(`causeKind: "header_source"`) before it is sent. `current_bearer` stands for
-the app's own session code.
+requests of one client and round share one call. A `HeaderRefusal` stops the
+request with retryable `sync.auth_required` and `details.causeKind`
+`header_source`. To include a fixed code in `details.cause`, construct the
+refusal with `HeaderRefusal::cause(code)`. `current_bearer` stands for the app's
+session code.
 
 `db_path` is the database a `create` opens when it names none. For one
 replica per signed-in actor, set `database_dir` as well and pass

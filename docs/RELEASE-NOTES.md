@@ -1,5 +1,20 @@
 # Syncular release notes
 
+## 0.111.0 release notes
+
+Header sources can attach a fixed cause code to a retryable
+`sync.auth_required` error. The error carries it in `details.cause`,
+including for a refused refresh or native realtime handshake. Failed round
+progress and `lastRound` diagnostics expose the code as `cause`.
+
+**Upgrading.** In Rust and Tauri, return `Ok(headers)` for a successful
+`HeaderSource::new` callback and `Err(HeaderRefusal::unavailable())` where the
+callback returned `None`. Use `HeaderRefusal::cause(code)` to construct a
+refusal with a validated code. Read `TransportError` fields from
+`SyncClient::connect_realtime` failures. In TypeScript, throw
+`new HeaderRefusal(code)` to attach a cause. Across the C ABI, answer with
+`{"refused":{"cause":"<code>"}}` or use `null` for a causeless refusal.
+
 ## 0.110.1 release notes
 
 **The OPFS replica commits with four flushes instead of six

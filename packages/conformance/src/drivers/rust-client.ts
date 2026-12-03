@@ -25,6 +25,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HeaderRefusal } from '@syncular/client';
 import {
   MessageStreamScanner,
   REALTIME_TAG_DELTA,
@@ -363,21 +364,30 @@ class ShimProcess {
       const auth = this.#auth;
       const { requestId, rejected, clientId, round, target } =
         message.params ?? {};
-      void auth
-        .headers(
-          typeof rejected === 'object' && rejected !== null
-            ? (rejected as Record<string, string>)
-            : undefined,
-          {
-            clientId: String(clientId),
-            round: typeof round === 'number' ? round : null,
-            target: target as DriverHeaderContext['target'],
+      void Promise.resolve()
+        .then(() =>
+          auth.headers(
+            typeof rejected === 'object' && rejected !== null
+              ? (rejected as Record<string, string>)
+              : undefined,
+            {
+              clientId: String(clientId),
+              round: typeof round === 'number' ? round : null,
+              target: target as DriverHeaderContext['target'],
+            },
+          ),
+        )
+        .then(
+          (headers) => ({ ...headers }),
+          (error: unknown) => {
+            const cause = HeaderRefusal.causeOf(error);
+            return cause === undefined ? null : { refused: { cause } };
           },
         )
         .then((headers) =>
           this.call('provideHeaders', {
             requestId: requestId ?? null,
-            headers: { ...headers },
+            headers,
           }),
         );
       return;
@@ -786,6 +796,7 @@ function progressValue(value: JsonValue): DriverSyncProgress {
     ...(typeof object.causeKind === 'string'
       ? { causeKind: object.causeKind }
       : {}),
+    ...(typeof object.cause === 'string' ? { cause: object.cause } : {}),
     ...(typeof object.httpStatus === 'number'
       ? { httpStatus: object.httpStatus }
       : {}),
@@ -1633,6 +1644,7 @@ class RustClientInstance implements ClientInstance {
         readonly attempt: number;
         readonly errorCode?: string;
         readonly causeKind?: string;
+        readonly cause?: string;
         readonly httpStatus?: number;
       };
     };

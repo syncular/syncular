@@ -54,6 +54,11 @@ The transport asks the header source before every sync, segment, blob, and remot
 
 A binding that drives the C ABI directly answers the question itself. `syncular_client_poll_headers(handle, timeout_ms)` returns `{"requestId":n,"rejected":{...}|null}`, or NULL on timeout, and `syncular_client_provide_headers(handle, request_id, headers_json)` answers it. Neither takes the client lock. The transport waits at most 30 s for an answer, then fails the request with the retryable `sync.auth_required`; a late answer is ignored.
 
+Pass `{"refused":{"cause":"auth.context_closed"}}` to
+`syncular_client_provide_headers` to attach a fixed code to a refusal.
+The function rejects invalid codes with `sync.invalid_request`.
+See [Header refusal causes](/guide-auth/#header-refusal-causes).
+
 ## Events
 
 The core has no callbacks. It queues five event types, and the wrapper's poll loop drains them with a 25 ms bounded wait (Swift, Kotlin) or a 40 ms periodic timer that polls without blocking (Flutter, configurable with `pollInterval`).

@@ -283,12 +283,12 @@ const client = await createNativeSyncClient({
 ```rust sdk=tauri title="src-tauri/src/lib.rs"
 // In SyncularConfig, in the host app's Rust code:
 header_source: Some(HeaderSource::new(|_context, rejected| {
-    Some(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
+    Ok(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
 })),
 ```
 ```rust sdk=rust title="src/auth.rs"
 transport.set_header_source(HeaderSource::new(|_context, rejected| {
-    Some(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
+    Ok(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
 }));
 ```
 :::
@@ -324,6 +324,27 @@ setup is on [Server-side sync clients](/guide-server-clients/).
 ::checkpoint[An expired token shows a 401 and then a resend that carries the answer of the header source; a reconnected socket sends the same answer in its handshake.]
 ::::
 :::::
+
+## Header refusal causes
+
+A header source can report why it cannot supply credentials. The transport
+fails the request with retryable `sync.auth_required` and sets
+`details.causeKind` to `header_source`. When the source supplies a code, the
+error carries it in `details.cause`. Failed round progress and
+`diagnosticsSnapshot().lastRound` expose the code as `cause`.
+
+- In TypeScript, including React Native, import `HeaderRefusal` from
+  `@syncular/client` and throw `new HeaderRefusal('auth.context_closed')`.
+- In Rust and Tauri, return
+  `Err(HeaderRefusal::cause("auth.context_closed").expect("fixed cause code"))`.
+  Use `Err(HeaderRefusal::unavailable())` for a causeless refusal.
+- In Swift, throw `try SyncularHeaderRefusal(cause: "auth.context_closed")`.
+- In Kotlin and Dart, throw `SyncularHeaderRefusal("auth.context_closed")`.
+
+Use fixed lowercase codes that match `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`
+and fit within 64 bytes. The constructor rejects invalid codes. A refusal
+without a code leaves `cause` absent. The transport omits credential values
+and exception messages from the refusal.
 
 ## Trace context per round
 

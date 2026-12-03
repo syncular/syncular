@@ -37,6 +37,7 @@ export type TransportCauseKind =
   | 'body'
   | 'status'
   | 'redirect'
+  | 'header_source'
   | 'unknown';
 /**
  * SPEC §8.8: how a client treats the realtime binding for sync rounds. The
@@ -113,6 +114,7 @@ export type DiagnosticLastRound =
       /** Stable code only; never arbitrary transport/server prose. */
       readonly errorCode: string;
       readonly causeKind?: TransportCauseKind;
+      readonly cause?: string;
       readonly httpStatus?: number;
     };
 

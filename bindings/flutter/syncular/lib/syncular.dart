@@ -25,7 +25,8 @@ export 'src/client.dart'
         SyncularConfig,
         SyncularEvent,
         SyncularError,
-        SyncularHeaderContext;
+        SyncularHeaderContext,
+        SyncularHeaderRefusal;
 export 'src/connectivity.dart'
     show FlutterConnectivitySignal, SyncularConnectivityAdapter;
 export 'src/ffi.dart' show SyncularFfi;

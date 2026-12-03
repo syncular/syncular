@@ -9690,9 +9690,21 @@ impl SyncClient {
                 "body" => Some(crate::TransportCauseKind::Body),
                 "status" => Some(crate::TransportCauseKind::Status),
                 "redirect" => Some(crate::TransportCauseKind::Redirect),
+                "header_source" => Some(crate::TransportCauseKind::HeaderSource),
                 "unknown" => Some(crate::TransportCauseKind::Unknown),
                 _ => None,
             });
+        let cause = if cause_kind == Some(crate::TransportCauseKind::HeaderSource)
+            && matches!(&outcome, SyncOutcome::Failed { error_code, .. } if error_code == "sync.auth_required")
+        {
+            details
+                .and_then(|details| details.get("cause"))
+                .and_then(Value::as_str)
+                .filter(|cause| crate::native_transport::valid_header_cause(cause))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let http_status = if matches!(
             cause_kind,
             Some(
@@ -9724,6 +9736,7 @@ impl SyncClient {
                 p.state = ProgressState::Failed;
                 p.error_code = Some(Self::diagnostic_code(error_code));
                 p.cause_kind = cause_kind;
+                p.cause.clone_from(&cause);
                 p.http_status = http_status;
                 p.retry_delay_ms = retry_delay_ms;
             }
@@ -9758,6 +9771,7 @@ impl SyncClient {
                 }),
                 error_code: None,
                 cause_kind: None,
+                cause: None,
                 http_status: None,
             },
             SyncOutcome::Failed { error_code, .. } => DiagnosticLastRound {
@@ -9770,6 +9784,7 @@ impl SyncClient {
                 counters: None,
                 error_code: Some(Self::diagnostic_code(error_code)),
                 cause_kind,
+                cause,
                 http_status,
             },
             SyncOutcome::RealtimeUnavailable { .. } => DiagnosticLastRound {
@@ -9782,6 +9797,7 @@ impl SyncClient {
                 counters: None,
                 error_code: Some(REALTIME_UNAVAILABLE_CODE.to_owned()),
                 cause_kind: None,
+                cause: None,
                 http_status: None,
             },
         });
@@ -14998,14 +15014,21 @@ impl SyncClient {
         self.realtime_state == RealtimeState::Connected
     }
 
-    pub fn connect_realtime(&mut self, transport: &mut dyn Transport) -> Result<(), String> {
+    pub fn connect_realtime(
+        &mut self,
+        transport: &mut dyn Transport,
+    ) -> Result<(), TransportError> {
         if self.transport_closed() {
-            return Err("sync.offline: transport gate is closed".into());
+            return Err(TransportError::new(
+                "sync.offline",
+                "transport gate is closed",
+            ));
         }
         if self.realtime_policy == RealtimePolicy::Off {
-            return Err(
-                "sync.invalid_request: realtime is off; realtime connect is refused".to_owned(),
-            );
+            return Err(TransportError::new(
+                "sync.invalid_request",
+                "realtime is off; realtime connect is refused",
+            ));
         }
         if self.realtime_connected() {
             return Ok(());
@@ -15018,7 +15041,7 @@ impl SyncClient {
             }
             Err(error) => {
                 self.set_realtime_state(RealtimeState::Refused, Some(&error.code));
-                Err(format!("{}: {}", error.code, error.message))
+                Err(error)
             }
         }
     }

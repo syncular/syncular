@@ -3,6 +3,7 @@
  * schema floor (§1.6, §2.4).
  */
 import { unitId } from '@syncular/core';
+import { HeaderRefusal } from '@syncular/client';
 import { check, checkEqual } from '../checks';
 import { FIXTURE_SCHEMA_V2, task } from '../fixture';
 import {
@@ -26,6 +27,78 @@ const P1 = { project_id: ['p1'] } as const;
 const U1 = { project_id: 'p1' } as const;
 
 export const lifecycleScenarios: readonly Scenario[] = [
+  {
+    name: 'auth/header-refusal-preserves-the-cause',
+    specRefs: ['§1.1', '§7.6', '§7.7'],
+    async run(ctx) {
+      let mode = '';
+      let presented = 0;
+      const credential = 'Bearer private credential';
+      const prose = 'private source exception';
+      const a = await ctx.newClient({
+        actorId: 'auth',
+        clientId: 'auth-refusal',
+        allowed: P1,
+        nowMs: DEFAULT_NOW_MS,
+        auth: {
+          headers: async (rejected) => {
+            if (mode === 'refresh' && rejected === undefined)
+              return { authorization: credential };
+            if (mode === 'ordinary')
+              throw new HeaderRefusal('auth.native_session.os_locked_wait');
+            if (mode === 'refresh')
+              throw new HeaderRefusal('auth.native_session.context_closed');
+            throw new Error(prose);
+          },
+          accepts: () => {
+            presented += 1;
+            return false;
+          },
+        },
+      });
+      await a.api.subscribe(U1);
+      for (const [phase, cause, requests] of [
+        ['ordinary', 'auth.native_session.os_locked_wait', 0],
+        ['refresh', 'auth.native_session.context_closed', 1],
+        ['causeless', undefined, 0],
+      ] as const) {
+        mode = phase;
+        presented = 0;
+        const result = await a.api.sync();
+        check(!result.ok, 'the refusal fails the round');
+        checkEqual(result.errorCode, 'sync.auth_required', 'the stable code');
+        checkEqual(
+          result.details,
+          cause === undefined
+            ? { causeKind: 'header_source' }
+            : { causeKind: 'header_source', cause },
+          'only the classification and optional cause reach the outcome',
+        );
+        checkEqual(presented, requests, 'the refused read sends no request');
+        const progress = await a.api.progressSnapshot?.();
+        const round = (await a.api.diagnosticsSnapshot?.())?.lastRound;
+        for (const snapshot of [progress, round]) {
+          check(snapshot !== undefined, 'the failed round has observations');
+          checkEqual(snapshot.errorCode, 'sync.auth_required', 'observed code');
+          checkEqual(
+            snapshot.causeKind,
+            'header_source',
+            'observed classification',
+          );
+          checkEqual(snapshot.cause, cause, 'observed cause');
+        }
+        check(
+          progress?.retryDelayMs !== undefined,
+          'the round schedules a retry',
+        );
+        const evidence = JSON.stringify([result, progress, round]);
+        check(
+          !evidence.includes(credential) && !evidence.includes(prose),
+          'the host credential and exception text stay private',
+        );
+      }
+    },
+  },
   {
     // §1.1 FFI hosts: a header question the host never answers fails the
     // request after the fixed 30 s bound with the retryable

@@ -64,8 +64,8 @@ The host app's Rust code passes a `header_source` in `SyncularConfig`. The
 webview has no call that pushes headers:
 
 ```rust title="src-tauri/src/lib.rs"
-header_source: Some(HeaderSource::new(|rejected| {
-    Some(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
+header_source: Some(HeaderSource::new(|_context, rejected| {
+    Ok(vec![("authorization".into(), format!("Bearer {}", token(rejected)))])
 })),
 ```
 
@@ -73,8 +73,9 @@ The native transport calls the source in the host process before every HTTP
 request and every WebSocket handshake, so a hidden or throttled webview never
 delays a renewal. After a 401 it calls the source once more with the refused
 headers and resends once; a second 401 surfaces the retryable
-`sync.auth_required`. A source that returns `None` fails the request with
-`sync.auth_required` and `causeKind` `header_source`. A live socket keeps its
+`sync.auth_required`. Return `Err(HeaderRefusal::unavailable())` if the source
+has no credentials. A [refusal with a cause](/guide-auth/#header-refusal-causes)
+puts the code in the handshake error's `details.cause`. A live socket keeps its
 handshake headers until it reconnects. To reconnect now, call
 `disconnectRealtime()` then `connectRealtime()`.
 

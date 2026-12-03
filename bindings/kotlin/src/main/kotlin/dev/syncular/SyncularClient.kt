@@ -32,6 +32,17 @@ class SyncularException(val code: String, message: String, val details: JsonValu
  */
 data class SyncularHeaderContext(val clientId: String, val round: Long?, val target: String)
 
+/** Throw from a header source to refuse with an optional fixed cause code. */
+class SyncularHeaderRefusal(val causeCode: String? = null) : RuntimeException("the header source refused the request") {
+    init {
+        if (causeCode != null &&
+            (causeCode.length > 64 || !Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+").matches(causeCode))
+        ) {
+            throw SyncularException("sync.invalid_request", "invalid header refusal cause code")
+        }
+    }
+}
+
 /**
  * Produces the native transport's request headers (auth, tenant, …). The core
  * asks before a host-authenticated request and once more after the server
@@ -42,7 +53,7 @@ data class SyncularHeaderContext(val clientId: String, val round: Long?, val tar
  * command that needs the headers blocks, so the source may block, but it must
  * not wait for the thread that issued that command. A thrown exception
  * fails that request with retryable `sync.auth_required`, as does an answer
- * later than 30 s.
+ * later than 30 s. Throw [SyncularHeaderRefusal] to include a cause code.
  */
 fun interface SyncularHeaderSource {
     fun headers(rejected: Map<String, String>?, context: SyncularHeaderContext): Map<String, String>
@@ -610,28 +621,36 @@ class SyncularClient private constructor(
     /** Call the header source for one
      *  `{"requestId":n,"rejected":...,"clientId":...,"round":...,"target":...}` request
      *  on its own thread, so the loop keeps polling while the source runs, and
-     *  provide its result; a thrown exception provides null, and so does a
-     *  request without `clientId` or `target`, at once. */
+     *  provide its result. A request missing `clientId` or `target` receives
+     *  a causeless refusal. */
     internal fun answerHeaders(requestJson: String) {
         val request = runCatching { JsonValue.parse(requestJson) }.getOrNull() ?: return
         val requestId = request["requestId"]?.number?.toLong() ?: return
         val rejected = request["rejected"]?.obj?.mapValues { it.value.string ?: "" }
         val clientId = request["clientId"]?.string
         val target = request["target"]?.string
-        if (clientId == null || target == null) return provideHeaders(requestId, null)
+        if (clientId == null || target == null) return provideHeaders(requestId, JsonValue.Null)
         val context = SyncularHeaderContext(clientId, request["round"]?.number?.toLong(), target)
         Thread({
-            provideHeaders(requestId, runCatching { headerSource?.headers(rejected, context) }.getOrNull())
+            val answer = try {
+                headerSource?.headers(rejected, context)
+                    ?.let { headers -> JsonValue.Obj(headers.mapValues { JsonValue.of(it.value) }) }
+                    ?: JsonValue.Null
+            } catch (refusal: SyncularHeaderRefusal) {
+                refusal.causeCode?.let { code ->
+                    JsonValue.obj("refused" to JsonValue.obj("cause" to JsonValue.of(code)))
+                } ?: JsonValue.Null
+            } catch (_: Throwable) {
+                JsonValue.Null
+            }
+            provideHeaders(requestId, answer)
         }, "syncular-header-source").apply { isDaemon = true }.start()
     }
 
-    /** Hands the headers for a request (null: none) to the core; a closed
-     *  client drops them. The core's reply carries nothing the source could
-     *  act on. Tests replace it to observe the answers. */
-    internal var provideHeaders: (Long, Map<String, String>?) -> Unit = { requestId, headers ->
-        val json = headers?.let { h -> JsonValue.Obj(h.mapValues { JsonValue.of(it.value) }) } ?: JsonValue.Null
+    /** Hands the header answer to the core while the client is open. */
+    internal var provideHeaders: (Long, JsonValue) -> Unit = { requestId, answer ->
         synchronized(handleLock) {
-            if (!closed) SyncularFfi.clientProvideHeaders(handle, requestId, json.encode())
+            if (!closed) SyncularFfi.clientProvideHeaders(handle, requestId, answer.encode())
         }
     }
 }

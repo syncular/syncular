@@ -21,10 +21,11 @@
  * so the bridge is unit-tested with a NativeModule double and never needs a
  * device. In an app it auto-resolves the codegen module from `NativeSyncular`.
  */
-import type {
-  HeaderContext,
-  HeaderSource,
-  SecurityLifecycle,
+import {
+  type HeaderContext,
+  HeaderRefusal,
+  type HeaderSource,
+  type SecurityLifecycle,
 } from '@syncular/client';
 import {
   NativeBridgeClient,
@@ -92,7 +93,8 @@ export interface NativeSyncClientConfig extends NativeCreateConfig {
    * core asks before a host-authenticated request and once more after the
    * server refuses them (401 or a realtime auth close), passing the refused
    * headers as `rejected`. A throw or rejection, or no answer within 30 s,
-   * fails that request with retryable `sync.auth_required`. The native
+   * fails that request with retryable `sync.auth_required`. Throw
+   * `HeaderRefusal` to include a cause code. The native
    * modules poll the core's header channel from `create` to `close`,
    * `pause` included.
    */
@@ -436,19 +438,22 @@ export async function createNativeSyncClient(
         rejected: Record<string, string> | null;
       };
       void (async () => {
-        let headers: Readonly<Record<string, string>> | null = null;
+        let answer:
+          | Readonly<Record<string, string>>
+          | { refused: { cause: string } }
+          | null = null;
         try {
           if (config.headers !== undefined)
-            headers = await config.headers(request.rejected ?? undefined, {
+            answer = await config.headers(request.rejected ?? undefined, {
               clientId: request.clientId,
               round: request.round,
               target: request.target,
             });
-        } catch {
-          // A failed source answers null; the core fails the request with
-          // retryable sync.auth_required.
+        } catch (error) {
+          const cause = HeaderRefusal.causeOf(error);
+          if (cause !== undefined) answer = { refused: { cause } };
         }
-        nativeModule.provideHeaders(request.requestId, JSON.stringify(headers));
+        nativeModule.provideHeaders(request.requestId, JSON.stringify(answer));
       })();
     },
   );

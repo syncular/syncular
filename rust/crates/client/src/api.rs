@@ -349,6 +349,7 @@ pub enum TransportCauseKind {
     Body,
     Status,
     Redirect,
+    HeaderSource,
     Unknown,
 }
 
@@ -368,6 +369,8 @@ pub struct DiagnosticLastRound {
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_kind: Option<TransportCauseKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
 }

@@ -26,6 +26,7 @@ export interface SyncProgress {
   readonly downloadMs?: number | undefined;
   readonly errorCode?: string;
   readonly causeKind?: TransportCauseKind;
+  readonly cause?: string;
   readonly httpStatus?: number;
   /** Present on `failed` when the core scheduled a background retry. */
   readonly retryDelayMs?: number;

@@ -12,6 +12,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import {
+  HeaderRefusal,
   INVALID_HOST_RESPONSE_CODE,
   installRealtimeSupervisor,
   realtimeSupervisorSnapshot,
@@ -623,7 +624,7 @@ describe('createNativeSyncClient', () => {
     await client.close();
   });
 
-  test('a throwing or rejecting source answers null headers', async () => {
+  test('a throwing or rejecting source answers with the optional refusal cause', async () => {
     const { nativeModule, eventEmitter, answers, requestHeaders } =
       makeNative(defaultResponder);
     let calls = 0;
@@ -633,7 +634,8 @@ describe('createNativeSyncClient', () => {
       headers: () => {
         calls += 1;
         if (calls === 1) throw new Error('signed out');
-        return Promise.reject(new Error('refresh failed'));
+        if (calls === 2) return Promise.reject(new Error('refresh failed'));
+        throw new HeaderRefusal('auth.context_closed');
       },
       nativeModule,
       eventEmitter,
@@ -641,9 +643,12 @@ describe('createNativeSyncClient', () => {
     requestHeaders(JSON.stringify({ requestId: 3, rejected: null }));
     requestHeaders(JSON.stringify({ requestId: 4, rejected: null }));
     await settle();
+    requestHeaders(JSON.stringify({ requestId: 5, rejected: null }));
+    await settle();
     expect(answers).toEqual([
       { requestId: 3, headers: null },
       { requestId: 4, headers: null },
+      { requestId: 5, headers: { refused: { cause: 'auth.context_closed' } } },
     ]);
     await client.close();
   });

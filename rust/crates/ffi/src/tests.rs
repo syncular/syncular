@@ -193,7 +193,7 @@ pub(crate) fn command(handle: *mut crate::Handle, method: &str, params: Value) -
 }
 
 /// Poll one event and free its C string.
-fn poll_event(handle: *mut crate::Handle) -> Option<Value> {
+pub(super) fn poll_event(handle: *mut crate::Handle) -> Option<Value> {
     let event_ptr = syncular_client_poll_event(handle, 0);
     if event_ptr.is_null() {
         return None;
@@ -732,7 +732,7 @@ fn preflight_holds_plain_replacement_creates_and_refuses_activation_headers() {
     syncular_client_close(handle);
 }
 
-fn provide(handle: *mut crate::Handle, id: u64, headers: Option<&str>) -> Value {
+pub(super) fn provide(handle: *mut crate::Handle, id: u64, headers: Option<&str>) -> Value {
     let headers = headers.map(|headers| CString::new(headers).unwrap());
     let raw = syncular_client_provide_headers(
         handle,
@@ -748,7 +748,7 @@ fn provide(handle: *mut crate::Handle, id: u64, headers: Option<&str>) -> Value 
     reply
 }
 
-fn poll_headers(handle: *mut crate::Handle, timeout_ms: i64) -> Option<Value> {
+pub(super) fn poll_headers(handle: *mut crate::Handle, timeout_ms: i64) -> Option<Value> {
     let raw = syncular_client_poll_headers(handle, timeout_ms);
     if raw.is_null() {
         return None;
@@ -822,18 +822,32 @@ fn a_header_read_is_polled_once_and_waits_for_its_answer() {
     // A late answer for the settled id is ignored.
     assert_eq!(provide(handle, 1, Some("{}")), json!({ "result": {} }));
 
-    // Null (the JSON literal or a NULL pointer) fails the request with the
-    // retryable auth code.
-    for headers in [Some("null"), None] {
+    for (headers, details) in [
+        (Some("null"), json!({ "causeKind": "header_source" })),
+        (None, json!({ "causeKind": "header_source" })),
+        (
+            Some(r#"{"refused":{"cause":"auth.context_closed"}}"#),
+            json!({ "causeKind": "header_source", "cause": "auth.context_closed" }),
+        ),
+    ] {
         let source = unsafe { &*handle }.questions.source();
         let read = std::thread::spawn(move || source.read(&context(), None));
         let question = poll_headers(handle, -1).unwrap();
         assert_eq!(question["rejected"], Value::Null);
         let id = question["requestId"].as_u64().unwrap();
+        for malformed in [
+            r#"{"refused":{"cause":"private source exception"}}"#,
+            r#"{"refused":{"cause":"auth.context_closed","message":"private source exception"}}"#,
+            r#"{"refused":{"cause":1}}"#,
+        ] {
+            let reply = provide(handle, id, Some(malformed));
+            assert_eq!(reply["error"]["code"], "sync.invalid_request");
+            assert!(!reply.to_string().contains("private source exception"));
+        }
         assert_eq!(provide(handle, id, headers), json!({ "result": {} }));
         let error = read.join().unwrap().unwrap_err();
         assert_eq!(error.code, "sync.auth_required");
-        assert_eq!(error.details, Some(json!({ "causeKind": "header_source" })));
+        assert_eq!(error.details, Some(details));
     }
     syncular_client_close(handle);
 }

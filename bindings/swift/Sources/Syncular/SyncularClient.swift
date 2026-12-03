@@ -64,6 +64,20 @@ public struct SyncularHeaderContext: Sendable, Equatable {
     }
 }
 
+/// Throw from a header source to refuse with an optional fixed cause code.
+public struct SyncularHeaderRefusal: Error, Sendable {
+    public let cause: String?
+
+    public init(cause: String? = nil) throws {
+        if let cause,
+           cause.utf8.count > 64 ||
+           cause.range(of: #"\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z"#, options: .regularExpression) == nil {
+            throw SyncularError(code: "sync.invalid_request", message: "invalid header refusal cause code")
+        }
+        self.cause = cause
+    }
+}
+
 /// Configuration for a `SyncularClient`. `baseUrl` engages the native HTTP+WS
 /// transport (only in a `native-transport` build of the core); omit it for the
 /// dependency-lean, offline-first local core. `dbPath` installs a file-backed
@@ -81,7 +95,8 @@ public struct SyncularConfig: Sendable {
     /// passing the refused headers; otherwise `rejected` is nil. `context`
     /// names the client, round and target of the request. A thrown error
     /// fails that request with retryable `sync.auth_required`, as does an
-    /// answer later than 30 s. Required with `baseUrl`. The client polls the
+    /// answer later than 30 s. Throw `SyncularHeaderRefusal` to include a
+    /// cause code. Required with `baseUrl`. The client polls the
     /// core's header channel on its own queue and runs the source in a `Task`
     /// while the command that needs the headers blocks, so the source must not
     /// wait for the thread that issued that command (a blocked main actor, for
@@ -837,8 +852,8 @@ public class SyncularClient {
     /// Run the headers source for one
     /// `{"requestId":n,"rejected":...,"clientId":...,"round":...,"target":...}`
     /// request in a `Task`, so the loop keeps polling while it runs, and
-    /// provide its result; a thrown error provides nil, and so does a request
-    /// without `clientId` or `target`, at once.
+    /// provide its result. A request missing `clientId` or `target` receives
+    /// a causeless refusal.
     func answerHeaders(_ requestString: String) {
         guard let request = try? JSONValue(decoding: requestString),
               let requestId = request["requestId"]?.numberValue.flatMap({ UInt64(exactly: $0) }) else {
@@ -846,7 +861,7 @@ public class SyncularClient {
         }
         guard let clientId = request["clientId"]?.stringValue,
               let target = request["target"]?.stringValue else {
-            provideHeaders(requestId: requestId, headers: nil)
+            provideHeaders(requestId: requestId, answer: .null)
             return
         }
         let rejected = request["rejected"]?.objectValue?.compactMapValues(\.stringValue)
@@ -857,17 +872,22 @@ public class SyncularClient {
         )
         let source = headerSource
         Task { [weak self] in
-            let headers = try? await source?(rejected, context)
-            self?.provideHeaders(requestId: requestId, headers: headers)
+            let answer: JSONValue
+            do {
+                let headers = try await source?(rejected, context)
+                answer = headers.map { .object($0.mapValues(JSONValue.string)) } ?? .null
+            } catch let refusal as SyncularHeaderRefusal {
+                answer = refusal.cause.map { .object(["refused": .object(["cause": .string($0)])]) } ?? .null
+            } catch {
+                answer = .null
+            }
+            self?.provideHeaders(requestId: requestId, answer: answer)
         }
     }
 
-    /// Hand the headers for `requestId` (nil: none) to the core. A closed
-    /// client drops them; the core's reply carries nothing the source could
-    /// act on.
-    func provideHeaders(requestId: UInt64, headers: [String: String]?) {
-        let value = headers.map { JSONValue.object($0.mapValues(JSONValue.string)) } ?? .null
-        guard let json = try? value.encodedString() else { return }
+    /// Hand the header answer to the core while the client is open.
+    func provideHeaders(requestId: UInt64, answer: JSONValue) {
+        guard let json = try? answer.encodedString() else { return }
         handleLock.lock()
         defer { handleLock.unlock() }
         guard !closed, let handle else { return }

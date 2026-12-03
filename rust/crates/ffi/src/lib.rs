@@ -55,12 +55,13 @@
 //! its own beside the event queue. `poll_headers` returns each question once,
 //! `{"requestId":n,"rejected":{name:value}|null,"clientId":"..","round":n|null,
 //! "target":"sync"|"segment"|"blob"|"realtime"}`, and the request blocks
-//! until `provide_headers` answers that id with a header object, or `null`
-//! when the host has none. `rejected` carries the headers the server just
+//! until `provide_headers` answers that id with a header object, `null`, or
+//! `{"refused":{"cause":"<code>"}}`. `rejected` carries the headers the server just
 //! answered 401 to; the transport resends that request once with the answer.
 //! `null` headers, or no answer within `HEADER_ANSWER_WAIT_MS` (30 s), fail
 //! the request with the retryable `sync.auth_required`
-//! (`causeKind: "header_source"`). Neither call takes the core lock, so a
+//! (`causeKind: "header_source"`). An explicit refusal adds its validated
+//! code as `details.cause`. Neither call takes the core lock, so a
 //! header thread answers while a command waits.
 //!
 //! ## Threading
@@ -573,10 +574,11 @@ pub extern "C" fn syncular_client_poll_headers(
 }
 
 /// Answer header question `request_id`. `headers_json` is a JSON object of
-/// string values, or `null` (a null pointer counts as `null`) when the host
-/// cannot produce headers. Returns `{"result": {}}`, also for an unknown or
+/// string values, `null` (a null pointer counts as `null`), or
+/// `{"refused":{"cause":"<code>"}}`. Returns `{"result": {}}`, also for an unknown or
 /// expired id, or `{"error": {"code": "sync.invalid_request", ...}}` for a
-/// malformed answer; the caller frees it with `syncular_free_string`. Takes
+/// malformed answer or invalid cause code. Free the reply with
+/// `syncular_free_string`. Takes
 /// no core lock; `close` waits for a call in progress, and a call after
 /// close began answers `{"result": {}}`. Returns null only on a null handle.
 ///

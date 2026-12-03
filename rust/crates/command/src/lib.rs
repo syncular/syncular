@@ -239,10 +239,10 @@ fn optional<'a, T>(
 /// command boundary (`sync.attach_rejected` and its `details.reason`).
 fn transport_command_error(error: TransportError) -> CommandError {
     CommandError {
+        retryable: error.code == "sync.auth_required",
         code: error.code,
         message: error.message,
         details: error.details,
-        retryable: false,
     }
 }
 
@@ -1745,7 +1745,7 @@ pub fn dispatch<T: Transport>(
         "connectRealtime" => {
             need_client(client)?
                 .connect_realtime(transport)
-                .map_err(client_err)?;
+                .map_err(transport_command_error)?;
             Ok(json!({}))
         }
         "disconnectRealtime" => {

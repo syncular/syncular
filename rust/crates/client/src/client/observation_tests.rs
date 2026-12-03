@@ -3796,10 +3796,10 @@ fn closed_transport_never_invokes_network_and_reopen_is_host_owned() {
     assert!(
         matches!(client.sync(&mut transport), SyncOutcome::Failed { ref error_code, .. } if error_code == "sync.offline")
     );
-    assert!(client
-        .connect_realtime(&mut transport)
-        .unwrap_err()
-        .starts_with("sync.offline:"));
+    assert_eq!(
+        client.connect_realtime(&mut transport).unwrap_err().code,
+        "sync.offline"
+    );
     assert!(client
         .set_presence(&mut transport, "project:p1", None)
         .unwrap_err()

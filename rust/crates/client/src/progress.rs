@@ -44,6 +44,8 @@ pub struct SyncProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_kind: Option<TransportCauseKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
     /// Present on `failed` when the core scheduled a background retry.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,6 +160,7 @@ impl ProgressObserver {
             download_ms: None,
             error_code: None,
             cause_kind: None,
+            cause: None,
             http_status: None,
             retry_delay_ms: None,
         });

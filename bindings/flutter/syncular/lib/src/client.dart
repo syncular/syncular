@@ -89,6 +89,21 @@ final class SyncularHeaderContext {
       {required this.clientId, required this.round, required this.target});
 }
 
+/// Throw from a header source to refuse with an optional fixed cause code.
+final class SyncularHeaderRefusal implements Exception {
+  final String? cause;
+
+  SyncularHeaderRefusal([this.cause]) {
+    final code = cause;
+    if (code != null &&
+        (code.length > 64 ||
+            !RegExp(r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$').hasMatch(code))) {
+      throw const SyncularError(
+          'sync.invalid_request', 'invalid header refusal cause code');
+    }
+  }
+}
+
 class SyncularConfig {
   /// Base URL of the sync server mount, e.g. `https://host/sync`. Requires a
   /// core built with `native-transport`; ignored by the lean core (network
@@ -110,7 +125,8 @@ class SyncularConfig {
   /// passing the refused headers as `rejected` and the request's
   /// [SyncularHeaderContext] as `context`; otherwise `rejected` is
   /// null. A throw, or no answer within 30 s, fails that request with
-  /// retryable `sync.auth_required`.
+  /// retryable `sync.auth_required`. Throw [SyncularHeaderRefusal] to include
+  /// a cause code.
   ///
   /// It runs in the client's auth isolate while the command that needs the
   /// headers blocks the owning isolate, so it must be a top-level or static
@@ -294,9 +310,8 @@ class SyncularClient {
 
   /// Package-internal: run [source] for one
   /// `{"requestId":n,"rejected":...,"clientId":...,"round":...,"target":...}`
-  /// header request. Completes with the request id and the headers JSON to
-  /// provide, `null` when the source throws or the request lacks
-  /// `clientId` or `target`.
+  /// header request. Completes with the request id and the header answer JSON.
+  /// A request missing `clientId` or `target` receives a causeless refusal.
   static Future<(int, String)> answerHeaders(String request,
       Future<Map<String, String>> Function(
             Map<String, String>?, SyncularHeaderContext) source) async {
@@ -313,19 +328,23 @@ class SyncularClient {
       return (requestId, 'null');
     }
     final rejected = decoded['rejected'];
-    Map<String, String>? headers;
     try {
-      headers = await source(
+      final headers = await source(
           rejected is Map
               ? rejected.map((name, value) => MapEntry('$name', '$value'))
               : null,
           SyncularHeaderContext(
               clientId: clientId, round: round as int?, target: target));
+      return (requestId, encodeJson(headers));
+    } on SyncularHeaderRefusal catch (refusal) {
+      final cause = refusal.cause;
+      return (
+        requestId,
+        cause == null ? 'null' : encodeJson({'refused': {'cause': cause}})
+      );
     } on Object {
-      // A failed source provides null; the core fails the request with
-      // retryable sync.auth_required.
+      return (requestId, 'null');
     }
-    return (requestId, encodeJson(headers));
   }
 
   // -- Raw command ------------------------------------------------------------

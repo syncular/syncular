@@ -130,6 +130,7 @@ import {
   ClientSyncError,
   invalidRequest,
   classifySqliteFailure,
+  isHeaderRefusalCause,
   isStableCode,
   REALTIME_LOST_CODE,
   RealtimeUnavailableError,
@@ -4946,9 +4947,17 @@ export class SyncClient {
               'body',
               'status',
               'redirect',
+              'header_source',
               'unknown',
             ] as const
           ).find((kind) => kind === rawCause);
+          const rawHeaderCause = errorDetail(error, 'cause');
+          const cause =
+            code === 'sync.auth_required' &&
+            causeKind === 'header_source' &&
+            isHeaderRefusalCause(rawHeaderCause)
+              ? rawHeaderCause
+              : undefined;
           const rawStatus = errorDetail(error, 'httpStatus');
           const httpStatus =
             (causeKind === 'status' ||
@@ -4966,6 +4975,7 @@ export class SyncClient {
               errorCode,
               retryDelayMs: this.#roundRetryDelayMs,
               causeKind,
+              cause,
               httpStatus,
             }),
           );
@@ -4974,6 +4984,7 @@ export class SyncClient {
             ...round(),
             errorCode,
             causeKind,
+            cause,
             httpStatus,
           });
           this.#emitDiagnostics();

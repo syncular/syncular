@@ -32,7 +32,8 @@
 //! notification `{"method": "headersNeeded", "params": {"requestId": n,
 //! "rejected": {..} | null, "clientId": "..", "round": n | null, "target":
 //! "sync" | "segment" | "blob" | "realtime"}}` and blocks until the harness calls
-//! `provideHeaders` `{"requestId": n, "headers": {..} | null}`. A refusal
+//! `provideHeaders` with `requestId` and the FFI header answer in `headers`.
+//! A refusal
 //! whose error carries `details.httpStatus` 401 reads the source again with
 //! the refused headers and resends once. The bound counts on the pinned client
 //! clock, which `setClock` `{"nowMs": n}` moves. A stdin reader thread answers

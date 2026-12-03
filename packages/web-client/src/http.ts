@@ -7,7 +7,7 @@
 import type { BlobTransport } from './blob';
 import { definedObject } from '@syncular/core';
 import { SSP2_CONTENT_TYPE } from './content-type';
-import { ClientSyncError, transportFailed } from './errors';
+import { ClientSyncError, HeaderRefusal, transportFailed } from './errors';
 import { hexToBytes } from './schema';
 import type {
   RealtimeConnector,
@@ -105,7 +105,7 @@ export interface HeaderContext extends TransportContext {
  * called before every host-authenticated request, and once more with the
  * refused headers after a 401, before the one retry. `context` names the
  * replica, round and target; a transport called directly, outside a client,
- * passes none.
+ * passes none. Throw {@link HeaderRefusal} to refuse with a cause code.
  */
 export type HeaderSource = (
   rejected: Readonly<Record<string, string>> | undefined,
@@ -158,12 +158,15 @@ async function authorized(
     if (flight === undefined) {
       const started = (flight = Promise.resolve()
         .then(() => source(rejected, context))
-        .catch(() => {
+        .catch((error: unknown) => {
           throw new ClientSyncError(
             'sync.auth_required',
             'the header source failed',
             true,
-            { causeKind: 'header_source' },
+            definedObject({
+              causeKind: 'header_source',
+              cause: HeaderRefusal.causeOf(error),
+            }),
           );
         }));
       byKind.set(kind, started);

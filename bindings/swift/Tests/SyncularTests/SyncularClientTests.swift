@@ -279,7 +279,7 @@ private final class TestConnectivitySignal: SyncularConnectivitySignal {
 private final class HeaderAnswerClient: SyncularClient {
     struct Answer: Equatable {
         let requestId: UInt64
-        let headers: [String: String]?
+        let answer: JSONValue
     }
 
     let answers: AsyncStream<Answer>
@@ -300,8 +300,8 @@ private final class HeaderAnswerClient: SyncularClient {
         )
     }
 
-    override func provideHeaders(requestId: UInt64, headers: [String: String]?) {
-        answered.yield(Answer(requestId: requestId, headers: headers))
+    override func provideHeaders(requestId: UInt64, answer: JSONValue) {
+        answered.yield(Answer(requestId: requestId, answer: answer))
     }
 }
 
@@ -320,14 +320,14 @@ private struct SourceFailure: Error {}
     client.answerHeaders(#"{"requestId":1,"rejected":null,"clientId":"c1","round":7,"target":"sync"}"#)
     #expect(await answers.next() == .init(
         requestId: 1,
-        headers: ["authorization": "Bearer first", "x-context": "c1 7 sync"]
+        answer: .object(["authorization": .string("Bearer first"), "x-context": .string("c1 7 sync")])
     ))
     client.answerHeaders(
         #"{"requestId":2,"rejected":{"authorization":"Bearer first"},"clientId":"c1","round":null,"target":"realtime"}"#
     )
     #expect(await answers.next() == .init(
         requestId: 2,
-        headers: ["authorization": "Bearer renewed", "x-context": "c1 none realtime"]
+        answer: .object(["authorization": .string("Bearer renewed"), "x-context": .string("c1 none realtime")])
     ))
 }
 
@@ -336,7 +336,23 @@ private struct SourceFailure: Error {}
     defer { client.close() }
     var answers = client.answers.makeAsyncIterator()
     client.answerHeaders(#"{"requestId":3,"rejected":null,"clientId":"c1","round":null,"target":"blob"}"#)
-    #expect(await answers.next() == .init(requestId: 3, headers: nil))
+    #expect(await answers.next() == .init(requestId: 3, answer: .null))
+}
+
+@Test func aHeaderRefusalSuppliesItsValidatedCause() async throws {
+    #expect(throws: SyncularError.self) {
+        try SyncularHeaderRefusal(cause: "free prose")
+    }
+    let client = try HeaderAnswerClient(headers: { _, _ in
+        throw try SyncularHeaderRefusal(cause: "auth.context_closed")
+    })
+    defer { client.close() }
+    var answers = client.answers.makeAsyncIterator()
+    client.answerHeaders(#"{"requestId":3,"clientId":"c1","round":null,"target":"realtime"}"#)
+    #expect(await answers.next() == .init(
+        requestId: 3,
+        answer: .object(["refused": .object(["cause": .string("auth.context_closed")])])
+    ))
 }
 
 @Test func aRequestWithoutContextIsAnsweredWithNoHeaders() async throws {
@@ -344,7 +360,7 @@ private struct SourceFailure: Error {}
     defer { client.close() }
     var answers = client.answers.makeAsyncIterator()
     client.answerHeaders(#"{"requestId":5,"rejected":null,"round":null}"#)
-    #expect(await answers.next() == .init(requestId: 5, headers: nil))
+    #expect(await answers.next() == .init(requestId: 5, answer: .null))
 }
 
 @Test func eventsKeepFlowingWhileASourceIsPending() async throws {
@@ -363,7 +379,7 @@ private struct SourceFailure: Error {}
     queue.sync {}
     #expect(delivered.contains("presence"))
     open.yield()
-    #expect(await answers.next() == .init(requestId: 4, headers: ["authorization": "Bearer late"]))
+    #expect(await answers.next() == .init(requestId: 4, answer: .object(["authorization": .string("Bearer late")])))
 }
 
 @Test func addEncryptionKeysSendsHexKeysByKeyId() throws {

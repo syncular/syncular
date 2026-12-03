@@ -71,14 +71,18 @@ timeout or after close. It skips a question whose request already passed the
 bound. `round` is the progress `attempt` of the sync round the request belongs
 to, `null` outside a round, so a host can attach per-round trace headers;
 `target` names the endpoint (a remote operation is `sync`). Requests of one
-client and round share one question. The request blocks until `provide_headers(handle, requestId,
-headers_json)` answers with a header object, or `null` (or a null pointer)
-when the host has none. `rejected` carries the headers the server just
-answered 401 to; the transport resends that one request once with the answer,
-and a second 401 surfaces `sync.auth_required`. A `null` answer, or none
-within 30 s, fails the request with the retryable `sync.auth_required`
-(`causeKind: "header_source"`); a late answer is ignored. Concurrent requests
-share one question. A config `headers` key is refused.
+client and round share one question. Answer through
+`provide_headers(handle, requestId, headers_json)` with a header object,
+`null` (or a null pointer), or `{"refused":{"cause":"auth.context_closed"}}`.
+The code must match `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` and fit within
+64 bytes. The function returns `sync.invalid_request` for an invalid code.
+
+`rejected` carries the headers that received a 401. The transport resends
+the request once if the source supplies new headers. A second 401 surfaces
+`sync.auth_required`. A refusal or an unanswered question past 30 s fails
+the request with retryable `sync.auth_required` and `details.causeKind`
+`header_source`. A refusal with a code also sets `details.cause`. The core
+ignores late answers and rejects a `headers` key in the client config.
 
 The event queue and the header channel sit outside the mutex that guards the
 client, so pump threads may block in `poll_event` and `poll_headers` while

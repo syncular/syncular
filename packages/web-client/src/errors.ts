@@ -29,6 +29,32 @@ export const REALTIME_UNAVAILABLE_CODE = 'sync.realtime_unavailable';
 /** SPEC §8.8: a connected socket ended without a deliberate disconnect. */
 export const REALTIME_LOST_CODE = 'client.realtime_lost';
 
+export function isHeaderRefusalCause(code: unknown): code is string {
+  return (
+    typeof code === 'string' &&
+    code.length <= 64 &&
+    /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(code)
+  );
+}
+
+/** Throw from a header source to refuse with an optional fixed cause code. */
+export class HeaderRefusal extends Error {
+  readonly #code: string | undefined;
+
+  constructor(cause?: string) {
+    super('the header source refused the request');
+    if (cause !== undefined && !isHeaderRefusalCause(cause))
+      throw invalidRequest('invalid header refusal cause code');
+    this.#code = cause;
+  }
+
+  /** Read the validated cause, if the source threw a header refusal. */
+  static causeOf(error: unknown): string | undefined {
+    if (typeof error === 'object' && error !== null && #code in error)
+      return error.#code;
+  }
+}
+
 /**
  * Client-side errors. Protocol codes from the SPEC.md §10 catalog are surfaced
  * unchanged. Host/runtime-only conditions may use the separate `client.*`

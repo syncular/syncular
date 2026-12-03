@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into_iter()
                 .collect();
         core.set_header_source(tauri_plugin_syncular::transport::HeaderSource::new(
-            move |_, _| Some(headers.clone()),
+            move |_, _| Ok(headers.clone()),
         ));
     }
     let db_path = std::env::temp_dir().join(format!(

@@ -303,14 +303,14 @@ class SyncularClientTest {
     }
 
     /** A client whose header answers land in the returned queue instead of the core. */
-    private fun headerClient(source: SyncularHeaderSource): Pair<SyncularClient, LinkedBlockingQueue<Pair<Long, Map<String, String>?>>> {
+    private fun headerClient(source: SyncularHeaderSource): Pair<SyncularClient, LinkedBlockingQueue<Pair<Long, JsonValue>>> {
         val client = SyncularClient.create(
             clientId = "kotlin-headers",
             schema = todoSchema(),
             config = SyncularConfig(headers = source),
         )
-        val answers = LinkedBlockingQueue<Pair<Long, Map<String, String>?>>()
-        client.provideHeaders = { requestId, headers -> answers.put(requestId to headers) }
+        val answers = LinkedBlockingQueue<Pair<Long, JsonValue>>()
+        client.provideHeaders = { requestId, answer -> answers.put(requestId to answer) }
         return client to answers
     }
 
@@ -325,11 +325,11 @@ class SyncularClientTest {
         }
         client.use {
             client.answerHeaders("""{"requestId":1,"rejected":null,"clientId":"c1","round":7,"target":"sync"}""")
-            assertEquals(1L to mapOf("authorization" to "Bearer first", "x-context" to "c1 7 sync"), answers.take())
+            assertEquals(1L to JsonValue.obj("authorization" to JsonValue.of("Bearer first"), "x-context" to JsonValue.of("c1 7 sync")), answers.take())
             client.answerHeaders(
                 """{"requestId":2,"rejected":{"authorization":"Bearer first"},"clientId":"c1","round":null,"target":"realtime"}""",
             )
-            assertEquals(2L to mapOf("authorization" to "Bearer renewed", "x-context" to "c1 none realtime"), answers.take())
+            assertEquals(2L to JsonValue.obj("authorization" to JsonValue.of("Bearer renewed"), "x-context" to JsonValue.of("c1 none realtime")), answers.take())
         }
     }
 
@@ -338,7 +338,20 @@ class SyncularClientTest {
         val (client, answers) = headerClient { _, _ -> throw IllegalStateException("signed out") }
         client.use {
             client.answerHeaders("""{"requestId":3,"rejected":null,"clientId":"c1","round":null,"target":"blob"}""")
-            assertEquals(3L to null, answers.take())
+            assertEquals(3L to JsonValue.Null, answers.take())
+        }
+    }
+
+    @Test
+    fun aHeaderRefusalSuppliesItsValidatedCause() {
+        val invalid = assertFailsWith<SyncularException> { SyncularHeaderRefusal("free prose") }
+        assertEquals("sync.invalid_request", invalid.code)
+        val (client, answers) = headerClient { _, _ -> throw SyncularHeaderRefusal("auth.context_closed") }
+        client.use {
+            client.answerHeaders("""{"requestId":3,"clientId":"c1","round":null,"target":"realtime"}""")
+            val (id, answer) = answers.take()
+            assertEquals(3L, id)
+            assertEquals(JsonValue.obj("refused" to JsonValue.obj("cause" to JsonValue.of("auth.context_closed"))), answer)
         }
     }
 
@@ -347,7 +360,7 @@ class SyncularClientTest {
         val (client, answers) = headerClient { _, _ -> mapOf("authorization" to "Bearer unused") }
         client.use {
             client.answerHeaders("""{"requestId":5,"rejected":null,"round":null}""")
-            assertEquals(5L to null, answers.take())
+            assertEquals(5L to JsonValue.Null, answers.take())
         }
     }
 
@@ -366,7 +379,7 @@ class SyncularClientTest {
             assertTrue("presence" in delivered)
             assertTrue(answers.isEmpty())
             gate.countDown()
-            assertEquals(4L to mapOf("authorization" to "Bearer late"), answers.take())
+            assertEquals(4L to JsonValue.obj("authorization" to JsonValue.of("Bearer late")), answers.take())
         }
     }
 

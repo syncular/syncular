@@ -9,6 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   ClientSyncError,
+  HeaderRefusal,
   type HeaderSource,
   httpSegmentDownloader,
   httpBlobTransport,
@@ -890,15 +891,111 @@ describe('the header source (§1.1)', () => {
         throw new Error('token store locked: secret detail');
       },
     });
-    const error = await transport(new Uint8Array([0])).catch((e) => e);
+    const error: unknown = await transport(new Uint8Array([0])).catch(
+      (error: unknown) => error,
+    );
     expect(error).toBeInstanceOf(ClientSyncError);
     expect(error).toMatchObject({
       code: 'sync.auth_required',
       message: 'the header source failed',
       retryable: true,
-      details: { causeKind: 'header_source' },
+    });
+    expect(error instanceof ClientSyncError && error.details).toEqual({
+      causeKind: 'header_source',
     });
     expect(presented).toEqual([]);
+  });
+
+  test('a refusal after a 401 preserves the cause and prevents the retry', async () => {
+    const { presented, doFetch } = authHost(() => 'valid');
+    const credential = 'Bearer private credential';
+    const transport = httpSyncTransport('https://host/sync', {
+      fetch: doFetch,
+      headers: (rejected) => {
+        if (rejected === undefined) return { authorization: credential };
+        expect(rejected.authorization).toBe(credential);
+        throw new HeaderRefusal('auth.context_closed');
+      },
+    });
+    const error: unknown = await transport(new Uint8Array([0])).catch(
+      (error: unknown) => error,
+    );
+    expect(error).toMatchObject({
+      code: 'sync.auth_required',
+      message: 'the header source failed',
+      retryable: true,
+    });
+    expect(error instanceof ClientSyncError && error.details).toEqual({
+      causeKind: 'header_source',
+      cause: 'auth.context_closed',
+    });
+    expect(presented).toEqual([credential]);
+  });
+
+  test('a refusal reaches every reader of its flight, with separate client and round causes', async () => {
+    const { presented, doFetch } = authHost(() => 'valid');
+    const release = Promise.withResolvers<void>();
+    const contexts: unknown[] = [];
+    const transport = httpSyncTransport('https://host/sync', {
+      fetch: doFetch,
+      headers: async (_rejected, context) => {
+        contexts.push(context);
+        await release.promise;
+        throw new HeaderRefusal(
+          context?.clientId === 'b'
+            ? 'auth.service_unavailable'
+            : context?.round === 1
+              ? 'auth.os_locked'
+              : 'auth.context_closed',
+        );
+      },
+    });
+    const reads = [
+      { clientId: 'a', round: 1 },
+      { clientId: 'a', round: 1 },
+      { clientId: 'a', round: 2 },
+      { clientId: 'b', round: 1 },
+    ].map((context) =>
+      transport(new Uint8Array([0]), undefined, context).catch(
+        (error: unknown) => error,
+      ),
+    );
+    release.resolve();
+    const errors = await Promise.all(reads);
+    expect(errors[0]).toBe(errors[1]);
+    expect(
+      errors.map((error) => error instanceof ClientSyncError && error.details),
+    ).toEqual(
+      [
+        'auth.os_locked',
+        'auth.os_locked',
+        'auth.context_closed',
+        'auth.service_unavailable',
+      ].map((cause) => ({ causeKind: 'header_source', cause })),
+    );
+    expect(contexts).toHaveLength(3);
+    expect(presented).toEqual([]);
+  });
+
+  test('a refusal accepts an optional cause and rejects an invalid code at construction', () => {
+    expect(HeaderRefusal.causeOf(new HeaderRefusal())).toBeUndefined();
+    const boundary = `a.${'b'.repeat(62)}`;
+    expect(HeaderRefusal.causeOf(new HeaderRefusal(boundary))).toBe(boundary);
+    for (const cause of [
+      '',
+      'one',
+      'auth.Signed_out',
+      'auth..closed',
+      'auth.1closed',
+      'auth.é',
+      'auth.closed\n',
+      'private source exception',
+      `${boundary}b`,
+    ]) {
+      expect(() => new HeaderRefusal(cause)).toThrow(
+        'invalid header refusal cause code',
+      );
+    }
   });
 
   test('the source gets the replica, round and target; flights are per replica and round', async () => {

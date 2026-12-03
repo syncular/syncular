@@ -1091,6 +1091,7 @@ export interface DriverHeaderContext {
  * with the refused headers after a refusal; the harness's stand-in for HTTP
  * authentication calls `accepts` with the presented headers (lowercase
  * names) and answers a refused request with HTTP 401 `sync.auth_required`.
+ * Throw `HeaderRefusal` from `headers` to test a refusal with a cause code.
  */
 export interface DriverAuth {
   headers(
@@ -1344,6 +1345,7 @@ export interface DriverSyncProgress {
   readonly downloadMs?: number | undefined;
   readonly errorCode?: string;
   readonly causeKind?: string;
+  readonly cause?: string;
   readonly httpStatus?: number;
   readonly retryDelayMs?: number;
 }
@@ -1485,6 +1487,7 @@ export interface ClientInstance {
       readonly attempt: number;
       readonly errorCode?: string;
       readonly causeKind?: string;
+      readonly cause?: string;
       readonly httpStatus?: number;
     };
   }>;

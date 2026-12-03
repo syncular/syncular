@@ -435,6 +435,72 @@ fn ffi_realtime_client(port: u16) -> *mut crate::Handle {
     handle
 }
 
+#[test]
+fn ffi_header_refusal_reaches_round_events_and_realtime_errors() {
+    use crate::tests::{command, poll_event, poll_headers, provide, simple_schema};
+    use crate::{syncular_client_close, syncular_client_new};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let config = std::ffi::CString::new(json!({ "baseUrl": base_url }).to_string()).unwrap();
+    let handle = syncular_client_new(config.as_ptr());
+    assert!(!handle.is_null());
+    assert_eq!(
+        command(handle, "create", json!({ "schema": simple_schema() }))["result"],
+        json!({ "state": "active" })
+    );
+
+    for (method, target, cause) in [
+        ("sync", "sync", "auth.os_locked"),
+        ("connectRealtime", "realtime", "auth.context_closed"),
+    ] {
+        let address = handle as usize;
+        let pending =
+            thread::spawn(move || command(address as *mut crate::Handle, method, json!({})));
+        let question = poll_headers(handle, -1).unwrap();
+        assert_eq!(question["target"], target);
+        assert_eq!(question["rejected"], serde_json::Value::Null);
+        let answer = json!({ "refused": { "cause": cause } }).to_string();
+        assert_eq!(
+            provide(
+                handle,
+                question["requestId"].as_u64().unwrap(),
+                Some(&answer)
+            ),
+            json!({ "result": {} })
+        );
+        let reply = pending.join().unwrap();
+        let details = json!({ "causeKind": "header_source", "cause": cause });
+        if method == "sync" {
+            assert_eq!(reply["result"]["errorCode"], "sync.auth_required");
+            assert_eq!(reply["result"]["details"], details);
+            let mut observed = Vec::new();
+            while let Some(event) = poll_event(handle) {
+                if event["type"] == "progress" && event["progress"]["state"] == "failed" {
+                    observed.push(event["progress"]["cause"].clone());
+                }
+                if event["type"] == "diagnostics"
+                    && event["snapshot"]["lastRound"]["status"] == "failed"
+                {
+                    observed.push(event["snapshot"]["lastRound"]["cause"].clone());
+                }
+            }
+            assert_eq!(observed, [cause, cause]);
+        } else {
+            assert_eq!(reply["error"]["code"], "sync.auth_required");
+            assert_eq!(reply["error"]["details"], details);
+            assert_eq!(reply["error"]["retryable"], true);
+        }
+    }
+
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    syncular_client_close(handle);
+}
+
 fn section_response(frames: Vec<Frame>) -> Vec<u8> {
     let mut all = vec![Frame::RespHeader {
         required_schema_version: None,

@@ -74,7 +74,8 @@ pub struct SyncularConfig {
     /// headers). The native transport reads it before every
     /// host-authenticated request and realtime handshake with the request's
     /// `HeaderContext` (client id, round attempt, target), and again after a
-    /// 401 with the refused headers.
+    /// 401 with the refused headers. Return `Err(HeaderRefusal)` to refuse
+    /// with an optional cause code.
     /// It runs in the host process, so a throttled or hidden webview never
     /// holds a request back. `None` sends no host headers.
     pub header_source: Option<transport::HeaderSource>,
@@ -1637,7 +1638,9 @@ mod tests {
         let config = SyncularConfig {
             base_url: Some("https://api.example.com".to_owned()),
             local_authority_path: Some("/data/authority.db".to_owned()),
-            header_source: Some(transport::HeaderSource::new(|_, _| None)),
+            header_source: Some(transport::HeaderSource::new(|_, _| {
+                Err(transport::HeaderRefusal::unavailable())
+            })),
             request_timeout_ms: Some(1000),
             round_deadline_ms: Some(2000),
             max_request_bytes: Some(1024),
@@ -3287,46 +3290,40 @@ mod tests {
         frames
     }
 
-    /// The app's header source reaches the native transport: each request
-    /// reads it, a 401 reads it again with the refused headers, and a
-    /// second 401 surfaces `sync.auth_required` after exactly two requests.
+    /// The configured source can refuse a 401 refresh and a realtime handshake.
     #[cfg(feature = "native-transport")]
     #[test]
-    fn the_configured_header_source_authenticates_and_refreshes_after_a_401() {
+    fn the_configured_header_source_preserves_refusal_causes() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::sync::mpsc::channel;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            (0..2)
-                .map(|_| {
-                    let (mut socket, _) = listener.accept().unwrap();
-                    let mut reader = BufReader::new(socket.try_clone().unwrap());
-                    let (mut head, mut length) = (String::new(), 0);
-                    loop {
-                        let mut line = String::new();
-                        reader.read_line(&mut line).unwrap();
-                        if line == "\r\n" {
-                            break;
-                        }
-                        let line = line.to_ascii_lowercase();
-                        if let Some(value) = line.strip_prefix("content-length:") {
-                            length = value.trim().parse().unwrap();
-                        }
-                        head.push_str(&line);
-                    }
-                    reader.read_exact(&mut vec![0; length]).unwrap();
-                    let body = r#"{"code":"sync.auth_required","message":"host authentication required"}"#;
-                    write!(
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let line = line.to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let body = r#"{"code":"sync.auth_required","message":"host authentication required"}"#;
+            write!(
                         socket,
                         "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                     .unwrap();
-                    head
-                })
-                .collect::<Vec<_>>()
+            head
         });
         let reads = Arc::new(Mutex::new(Vec::new()));
         let seen = reads.clone();
@@ -3340,8 +3337,15 @@ mod tests {
                         seen.lock()
                             .unwrap()
                             .push((context.clone(), rejected.map(<[_]>::to_vec)));
-                        let token = if rejected.is_none() { "stale" } else { "fresh" };
-                        Some(vec![("authorization".into(), format!("Bearer {token}"))])
+                        if context.target == transport::HeaderTarget::Realtime {
+                            return Err(transport::HeaderRefusal::cause("auth.os_locked").unwrap());
+                        }
+                        if rejected.is_some() {
+                            return Err(
+                                transport::HeaderRefusal::cause("auth.context_closed").unwrap()
+                            );
+                        }
+                        Ok(vec![("authorization".into(), "Bearer stale".into())])
                     })),
                     auto_sync: false,
                     ..Default::default()
@@ -3372,17 +3376,20 @@ mod tests {
             synced["result"]["errorCode"], "sync.auth_required",
             "{synced}"
         );
-        let heads = server.join().unwrap();
-        assert!(
-            heads[0].contains("authorization: bearer stale"),
-            "{}",
-            heads[0]
+        assert_eq!(
+            synced["result"]["details"],
+            json!({
+                "causeKind": "header_source", "cause": "auth.context_closed"
+            })
         );
-        assert!(
-            heads[1].contains("authorization: bearer fresh"),
-            "{}",
-            heads[1]
+        let diagnostics = call(json!({ "method": "diagnosticsSnapshot" }));
+        assert_eq!(
+            diagnostics["result"]["lastRound"]["cause"],
+            "auth.context_closed"
         );
+        let head = server.join().unwrap();
+        assert!(head.contains("authorization: bearer stale"), "{head}");
+        assert!(!synced.to_string().contains("Bearer stale"));
         let stale = vec![("authorization".to_owned(), "Bearer stale".to_owned())];
         let reads = reads.lock().unwrap();
         assert_eq!(
@@ -3400,6 +3407,15 @@ mod tests {
             assert_eq!(context.round, reads[0].0.round);
         }
         drop(reads);
+        let realtime = call(json!({ "method": "connectRealtime" }));
+        assert_eq!(realtime["error"]["code"], "sync.auth_required");
+        assert_eq!(realtime["error"]["retryable"], true);
+        assert_eq!(
+            realtime["error"]["details"],
+            json!({
+                "causeKind": "header_source", "cause": "auth.os_locked"
+            })
+        );
         tx.send(Request::Shutdown).unwrap();
         owner.join().unwrap();
     }
@@ -3570,7 +3586,7 @@ mod tests {
                 SyncularConfig {
                     base_url: Some(format!("http://{address}")),
                     header_source: Some(transport::HeaderSource::new(|_, _| {
-                        Some(vec![("authorization".into(), "Bearer fresh".into())])
+                        Ok(vec![("authorization".into(), "Bearer fresh".into())])
                     })),
                     auto_sync: true,
                     ..Default::default()

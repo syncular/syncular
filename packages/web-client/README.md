@@ -420,7 +420,8 @@ is the number of units the next registration list carries, which the server's
 enters the snapshot. The snapshot also distinguishes schema floor, lease
 stop, pending outbox, offline transport, and storage pressure/unreadability.
 Failed progress and `lastRound` diagnostics expose an optional bounded
-`causeKind` and HTTP status. Worker leaders and followers receive the same
+`causeKind` and HTTP status. A source that throws `new HeaderRefusal(code)`
+adds its fixed code as `cause`. Worker leaders and followers receive the same
 evidence. A new progress attempt clears its failure fields; a successful round
 replaces the failed last round. `lastRound.epoch` and `lastRound.attempt`
 identify the round and match its progress events; count rounds by that pair

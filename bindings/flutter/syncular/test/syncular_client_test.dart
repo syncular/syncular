@@ -313,6 +313,20 @@ void main() {
     );
   });
 
+  test('a header refusal supplies its validated cause', () async {
+    expect(
+      () => SyncularHeaderRefusal('free prose'),
+      throwsA(isA<SyncularError>()
+          .having((error) => error.code, 'code', 'sync.invalid_request')),
+    );
+    expect(
+      await SyncularClient.answerHeaders(
+          '{"requestId":3,"clientId":"c1","round":null,"target":"realtime"}',
+          (_, __) async => throw SyncularHeaderRefusal('auth.context_closed')),
+      equals((3, '{"refused":{"cause":"auth.context_closed"}}')),
+    );
+  });
+
   test('a request without context is answered with null headers', () async {
     expect(
       await SyncularClient.answerHeaders(

@@ -106,13 +106,15 @@ char *syncular_client_poll_headers(void *handle, int64_t timeout_ms);
 
 /*
  * Answer header question `request_id`. `headers_json` is a JSON object of
- * string values, or the JSON literal null (a NULL pointer counts as null)
- * when the host has no headers. Null headers, or no answer within 30 s, fail
- * the request with the retryable sync.auth_required (details.causeKind
- * "header_source"). An answer for an unknown or expired request_id is
- * ignored. Returns {"result":{}} or {"error":{"code":"sync.invalid_request",
- * ...}} for malformed JSON, to free with syncular_free_string; NULL only on a
- * NULL handle.
+ * string values, the JSON literal null (a NULL pointer counts as null), or
+ * {"refused":{"cause":"<code>"}}. A refusal or an unanswered question past
+ * 30 s fails the request with retryable sync.auth_required and
+ * details.causeKind "header_source". A refusal with a code also sets
+ * details.cause. Codes match ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ and
+ * have at most 64 bytes. The core ignores answers to closed questions.
+ * Returns {"result":{}} on success or {"error":{"code":"sync.invalid_request",
+ * ...}} for a malformed answer or invalid cause. Free the reply with
+ * syncular_free_string. Returns NULL on a NULL handle.
  */
 char *syncular_client_provide_headers(void *handle, uint64_t request_id,
                                       const char *headers_json);
