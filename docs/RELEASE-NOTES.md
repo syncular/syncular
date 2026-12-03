@@ -11,7 +11,10 @@ progress and `lastRound` diagnostics expose the code as `cause`.
 `HeaderSource::new` callback and `Err(HeaderRefusal::unavailable())` where the
 callback returned `None`. Use `HeaderRefusal::cause(code)` to construct a
 refusal with a validated code. Read `TransportError` fields from
-`SyncClient::connect_realtime` failures. In TypeScript, throw
+`SyncClient::connect_realtime` failures. `SyncProgress` and
+`DiagnosticLastRound` gain the public field `cause: Option<String>`; code that
+builds either with a struct literal adds `cause: None`. `TransportCauseKind`
+gains the variant `HeaderSource`; an exhaustive `match` on it adds that arm. In TypeScript, throw
 `new HeaderRefusal(code)` to attach a cause. Across the C ABI, answer with
 `{"refused":{"cause":"<code>"}}` or use `null` for a causeless refusal.
 
