@@ -14,7 +14,11 @@ refusal with a validated code. Read `TransportError` fields from
 `SyncClient::connect_realtime` failures. `SyncProgress` and
 `DiagnosticLastRound` gain the public field `cause: Option<String>`; code that
 builds either with a struct literal adds `cause: None`. `TransportCauseKind`
-gains the variant `HeaderSource`; an exhaustive `match` on it adds that arm. In TypeScript, throw
+gains the variant `HeaderSource`; an exhaustive `match` on it adds that arm.
+The multi-tab protocol moves to 17, because progress and round diagnostics
+forwarded between tabs carry `cause`. A 0.110.x tab and a 0.111.0 tab refuse
+each other's link until every tab runs 0.111.0; reload older tabs after
+deploying. In TypeScript, throw
 `new HeaderRefusal(code)` to attach a cause. Across the C ABI, answer with
 `{"refused":{"cause":"<code>"}}` or use `null` for a causeless refusal.
 
