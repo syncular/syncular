@@ -265,6 +265,17 @@ jobs:
           cargo check -p syncular-client --target wasm32-unknown-unknown
           cargo check -p syncular-client --target wasm32-unknown-unknown --features e2ee
 
+      # A consumer resolves syncular-client's dependencies on its own, outside
+      # this workspace's feature unification: rustls then pulls in aws-lc-rs,
+      # whose `From<()>` impls broke type inference in 0.111.1.
+      - name: Isolated syncular-client consumer
+        run: |
+          dir="$RUNNER_TEMP/syncular-client-consumer"
+          mkdir -p "$dir/src"
+          printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\n\n[dependencies]\nsyncular-client = { path = "%s/rust/crates/client", features = ["native-transport", "e2ee"] }\n\n[workspace]\n' "$PWD" > "$dir/Cargo.toml"
+          echo 'fn main() {}' > "$dir/src/main.rs"
+          cargo check --manifest-path "$dir/Cargo.toml"
+
       - name: Native transport socket rounds
         working-directory: rust
         run: cargo test -p syncular-ffi --features native-transport round_tests

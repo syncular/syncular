@@ -773,7 +773,9 @@ fn local_scope_predicate(
     if effective.is_empty() || effective.iter().any(|(_, values)| values.is_empty()) {
         return Ok(None);
     }
-    let column = |variable: &str| {
+    // The annotation fixes the error type: a consumer's graph can bring more
+    // `From<()>` impls (aws-lc-rs has two), and inference then fails.
+    let column = |variable: &str| -> Result<(String, bool), ()> {
         let name = table.scope_column(variable).ok_or(())?;
         let column = table
             .columns

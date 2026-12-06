@@ -1,5 +1,15 @@
 # Syncular release notes
 
+## 0.111.2 release notes
+
+`syncular-client` 0.111.1 did not compile in a crate that depends on it with
+the `native-transport` feature, with or without `e2ee`. In such a consumer,
+rustls resolves to aws-lc-rs, whose two `impl From<()>` made the error type of
+a closure in the local scope predicate ambiguous (E0282, E0283). The closure
+now names its return type. Syncular's own workspace never pulls aws-lc-rs in,
+so its CI compiled the crate; CI now also checks an isolated consumer of
+`syncular-client` with `native-transport` and `e2ee`.
+
 ## 0.111.1 release notes
 
 Browser import progress splits OPFS file time from the rest. A payload's
