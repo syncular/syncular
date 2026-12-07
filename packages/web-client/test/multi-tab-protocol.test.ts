@@ -13,6 +13,7 @@
 import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ChangeAccumulator, Invalidation } from '../src/index';
 import { MULTI_TAB_PROTOCOL_VERSION } from '../src/multi-tab';
 
 const PINNED = {
@@ -145,4 +146,8 @@ test('the forwarded surface is pinned to MULTI_TAB_PROTOCOL_VERSION', () => {
         `{ protocol: ${PINNED.protocol + 1}, fingerprint: '${fingerprint}' } here, so tabs of different builds never serve each other (SPEC §7.1).`,
     );
   }
+});
+
+test('the public Invalidation alias retains ChangeAccumulator identity', () => {
+  expect(Invalidation).toBe(ChangeAccumulator);
 });

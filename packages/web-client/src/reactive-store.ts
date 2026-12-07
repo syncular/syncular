@@ -1396,7 +1396,8 @@ export class ReactiveClientStore {
       const groups = this.#windowTurn.splice(0);
       const turn = Promise.allSettled(
         groups.map(async (each) =>
-          each.unclaimed === undefined
+          each.unclaimed === undefined &&
+          this.#windowClaims.get(windowBaseKey(each.base)) === each
             ? this.client.windowState(each.base)
             : undefined,
         ),
@@ -1643,5 +1644,6 @@ export class ReactiveClientStore {
       }
     }
     this.#windowClaims.clear();
+    this.#windowTurn.length = 0;
   }
 }

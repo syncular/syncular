@@ -608,6 +608,49 @@ test('synchronous websocket exceptions never expose the request or their cause',
   }
 });
 
+test('a throwing remote operation socket close notifies once', async () => {
+  class ThrowingCloseSocket {
+    static latest: ThrowingCloseSocket | undefined;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+
+    constructor() {
+      ThrowingCloseSocket.latest = this;
+    }
+
+    close() {
+      throw new Error('socket close failed');
+    }
+  }
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  Object.defineProperty(globalThis, 'WebSocket', {
+    configurable: true,
+    value: ThrowingCloseSocket,
+  });
+  try {
+    let closes = 0;
+    const pending = webSocketRemoteOperationConnector('wss://host/realtime')({
+      onMessage() {},
+      onClose: () => {
+        closes++;
+      },
+    });
+    const socket = ThrowingCloseSocket.latest;
+    if (socket === undefined) throw new Error('expected a socket');
+    socket.onerror?.();
+    expect(closes).toBe(1);
+    socket.onclose?.();
+    expect(closes).toBe(1);
+    await expect(pending).rejects.toMatchObject({
+      code: 'sync.transport_failed',
+    });
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(globalThis, 'WebSocket');
+    else Object.defineProperty(globalThis, 'WebSocket', original);
+  }
+});
+
 test('a 404 body establishes blob absence only on the blob download endpoint', async () => {
   const options = {
     fetch: Object.assign(
@@ -831,6 +874,31 @@ describe('the header source (§1.1)', () => {
     await transport(new Uint8Array([0]));
     expect(presented).toEqual(['Bearer one', 'Bearer one', 'Bearer two']);
     expect(asked).toEqual([undefined, undefined, 'Bearer one']);
+  });
+
+  test('a failed 401 body cancellation still renews and retries', async () => {
+    let canceled = false;
+    const refused = new Response(
+      new ReadableStream({
+        cancel() {
+          canceled = true;
+          throw new Error('response body cancellation failed');
+        },
+      }),
+      { status: 401 },
+    );
+    const transport = httpSyncTransport('https://host/sync', {
+      headers: (rejected) => ({ authorization: rejected ? 'fresh' : 'stale' }),
+      fetch: Object.assign(
+        async (_input: URL | RequestInfo, init?: RequestInit) =>
+          new Headers(init?.headers).get('authorization') === 'fresh'
+            ? new Response(new Uint8Array([9]))
+            : refused,
+        { preconnect: fetch.preconnect },
+      ),
+    });
+    expect(await transport(new Uint8Array())).toEqual(new Uint8Array([9]));
+    expect(canceled).toBe(true);
   });
 
   test('a source that renews to a refused token gives two requests, then sync.auth_required', async () => {

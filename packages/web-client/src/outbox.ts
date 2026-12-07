@@ -1,6 +1,4 @@
-import { BLOB_COMMIT_REFS } from './blob';
-export const OUTBOX_TABLE = '_syncular_outbox';
-export const OUTBOX_IMAGES = '_syncular_outbox_before_images';
+import { OUTBOX_TABLE, OUTBOX_IMAGES, BLOB_COMMIT_REFS } from './local-tables';
 import type { OverlayScope } from './failed-overlay';
 /**
  * The durable outbox (SPEC.md §7.1) with encode-at-send (the §0 binary-push
@@ -336,3 +334,5 @@ export async function encodeOutboxCommit(
     operations,
   };
 }
+
+export { OUTBOX_TABLE, OUTBOX_IMAGES } from './local-tables';

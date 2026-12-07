@@ -12,6 +12,7 @@
  * `@syncular/crypto` (it needs an audited curve implementation); this module
  * is the symmetric core and the envelope both sides agree on byte-for-byte.
  */
+import { parseBlobRef } from './blob-ref';
 import { ByteReader, ByteWriter } from './bytes';
 import { parseJsonDocument } from './json-document';
 
@@ -93,7 +94,7 @@ export function secureRandomNonce(): Uint8Array {
 // ---------------------------------------------------------------------------
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8', { fatal: true });
+const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
  * Serialize a declared-type value to the canonical plaintext bytes fed to
@@ -164,7 +165,8 @@ export function deserializePlain(
       }
       if (declaredType === 'json' || declaredType === 'blob_ref') {
         try {
-          parseJsonDocument(text, `decrypted ${declaredType} value`);
+          if (declaredType === 'blob_ref') parseBlobRef(text);
+          else parseJsonDocument(text, 'decrypted json value');
         } catch {
           throw new DecryptError(
             `decrypted ${declaredType} value does not parse`,
@@ -364,7 +366,12 @@ export async function decryptValue(
       keyId: envelope.keyId,
     });
   }
-  const cryptoKey = await importAesKey(key);
+  let cryptoKey: CryptoKey;
+  try {
+    cryptoKey = await importAesKey(key);
+  } catch {
+    throw new DecryptError('could not import AES-256-GCM key');
+  }
   let plaintext: Uint8Array;
   try {
     plaintext = new Uint8Array(
@@ -375,9 +382,7 @@ export async function decryptValue(
       ),
     );
   } catch {
-    throw new DecryptError(
-      `GCM authentication failed for keyId ${JSON.stringify(envelope.keyId)} (wrong key or corrupt ciphertext)`,
-    );
+    throw new DecryptError('GCM authentication failed');
   }
   return deserializePlain(declaredType, plaintext);
 }

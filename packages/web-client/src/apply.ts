@@ -6,8 +6,13 @@ import {
   OUTBOX_TABLE,
   type OutboxOperation,
 } from './outbox';
-import { RETAINED_ROWS, type OverlayScope } from './failed-overlay';
-import { retainedBaseWrite, restoreFailedBases } from './failed-overlay';
+import {
+  deleteLocalRow,
+  type OverlayScope,
+  RETAINED_ROWS,
+  retainedBaseWrite,
+  restoreFailedBases,
+} from './failed-overlay';
 /**
  * Local application of server data: `COMMIT` frames (§4.5), rows segments
  * (§5.2, §5.6), and the scope-matched delete shared by the §3.3 purge
@@ -39,6 +44,7 @@ import {
   SEALED_KEY_COLUMN,
   SYNC_VERSION_COLUMN,
   toSqlValue,
+  upsertLocalRow,
 } from './schema';
 
 /** Lets the client wrap the physical write in its revision transaction. */
@@ -51,51 +57,6 @@ export type ApplyTransaction = (fn: () => OverlayScope) => unknown;
  * transaction and whose result it passes back.
  */
 export type ApplyStep = number | (() => Promise<unknown>);
-
-function upsertSql(table: CompiledClientTable): string {
-  const names = [
-    ...table.columns.map((column) => quoteIdent(column.name)),
-    quoteIdent(SYNC_VERSION_COLUMN),
-    ...(table.hasEncryptedColumns
-      ? [quoteIdent(SEALED_KEY_COLUMN), quoteIdent(SEALED_COLUMN)]
-      : []),
-  ];
-  const placeholders = names.map(() => '?').join(', ');
-  const updates = names
-    .filter((name) => name !== quoteIdent(table.primaryKey))
-    .map((name) => `${name}=excluded.${name}`)
-    .join(', ');
-  return `INSERT INTO ${quoteIdent(table.name)}(${names.join(', ')})VALUES(${placeholders})ON CONFLICT(${quoteIdent(table.primaryKey)})DO UPDATE SET ${updates}`;
-}
-
-export function upsertLocalRow(
-  db: ClientDatabase,
-  table: CompiledClientTable,
-  values: readonly RowValue[],
-  syncVersion: number,
-  sealed?: SealedRow,
-): void {
-  db.exec(upsertSql(table), [
-    ...values.map(toSqlValue),
-    syncVersion,
-    ...(table.hasEncryptedColumns
-      ? [sealed?.keyId ?? null, sealed?.envelopes ?? null]
-      : []),
-  ]);
-}
-
-export function deleteLocalRow(
-  db: ClientDatabase,
-  table: CompiledClientTable,
-  rowId: string,
-  serverWrite = true,
-): void {
-  db.exec(
-    `DELETE FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(table.primaryKey)}=?`,
-    [pkSqlValue(table, rowId)],
-  );
-  if (serverWrite) retainedBaseWrite(db, table, new Map([[rowId, undefined]]));
-}
 
 /**
  * §4.5 version guard for one server row: whether a write at `version` lands.
@@ -948,3 +909,6 @@ export function yieldToHost(): Promise<void> {
     channel.port2.postMessage(null);
   });
 }
+
+export { deleteLocalRow } from './failed-overlay';
+export { upsertLocalRow } from './schema';

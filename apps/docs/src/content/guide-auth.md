@@ -213,9 +213,9 @@ startSyncWorker({
 ```
 
 The worker calls the source with no argument for an ordinary request. After a
-401 it calls it once more with the refused headers and resends that one
-request; a second 401 surfaces `sync.auth_required`, which is retryable, and
-the next attempt asks again. Concurrent requests share one call. A source that
+401 it discards the response body and calls the source again with the refused
+headers. The worker retries even if body cancellation fails. A second 401
+surfaces the retryable `sync.auth_required`, and the next attempt asks again. Concurrent requests share one call. A source that
 throws fails the request with `sync.auth_required` and `causeKind`
 `header_source`.
 

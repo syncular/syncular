@@ -932,6 +932,9 @@ Generated runtimes MUST reject unknown inputs, missing required inputs,
 malformed presence wrappers, partial records/ranges, invalid enum cases, and
 out-of-range limits before querying.
 
+Generated Dart query runners decode every result row. A missing required
+result value or a malformed result value fails the query during decoding.
+
 Exact integers remain exact: TypeScript SYQL APIs use `bigint`; Swift uses
 `Int64`; Kotlin uses `Long`; Dart uses `int`; Rust uses `i64`. Generated Rust
 also accepts the core's lossless `$bigint` result envelope without passing the

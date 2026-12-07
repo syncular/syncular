@@ -1,6 +1,5 @@
-export const OUTCOMES_TABLE = '_syncular_commit_outcomes';
+import { OUTCOMES_TABLE, RETAINED_ROWS } from './local-tables';
 const SELECT_OUTCOME = `SELECT * FROM ${OUTCOMES_TABLE}`;
-import { RETAINED_ROWS } from './failed-overlay';
 /**
  * Durable per-client commit outcomes.
  *
@@ -638,3 +637,5 @@ export function scrubPurgedOutcomes(
   }
   return changed;
 }
+
+export { OUTCOMES_TABLE } from './local-tables';

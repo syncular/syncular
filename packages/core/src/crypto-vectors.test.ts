@@ -7,7 +7,12 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type DeclaredType, decryptValue, type PlainValue } from './crypto';
+import {
+  type DeclaredType,
+  decryptValue,
+  encryptValue,
+  type PlainValue,
+} from './crypto';
 
 const hexToBytes = (h: string) => {
   const o = new Uint8Array(h.length / 2);
@@ -42,15 +47,24 @@ const vectors: Vectors = JSON.parse(
 
 describe('§5.11 crypto vectors (TS core)', () => {
   const key = hexToBytes(vectors.keyHex);
+  const nonce = hexToBytes(vectors.nonceHex);
   const provider = (id: string) => (id === 'k1' ? key : undefined);
 
   for (const c of vectors.aesGcm) {
-    test(`decrypt ${c.name} matches committed envelope`, async () => {
+    test(`${c.name} matches the committed plaintext and envelope`, async () => {
       const env = hexToBytes(c.envelopeHex);
       const value = await decryptValue(c.declaredType, env, provider);
       // The decrypted value must serialize back to the recorded plaintext.
       const roundTrip = serialize(c.declaredType, value);
       expect(hex(roundTrip)).toBe(c.valueHex);
+      const reproduced = await encryptValue(
+        c.declaredType,
+        value,
+        c.keyId,
+        key,
+        () => nonce,
+      );
+      expect(hex(reproduced)).toBe(c.envelopeHex);
     });
   }
 });

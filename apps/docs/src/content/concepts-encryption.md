@@ -164,7 +164,7 @@ const client = new SyncClient({
 });
 ```
 
-The key id travels inside the envelope, so rotation and per-scope keys need no schema change. On decrypt, the client reads the key id from the envelope and asks the keyring for it. A row under a key id the keyring does not hold lands sealed ([Rows under a key the device lacks](#rows-under-a-key-the-device-lacks)). A wrong key or a corrupt envelope fails the round with `client.decrypt_failed`, which is local to the client and not retryable. The code reaches the rejected `sync()` call, the failed progress snapshot and `lastRound.errorCode` in diagnostics, on a worker handle as on a direct client. Install the key, or keep the table out of that client's units ([A protected value shares a row with shared data](#a-protected-value-shares-a-row-with-shared-data)).
+The key id travels inside the envelope, so rotation and per-scope keys need no schema change. On decrypt, the client reads the key id from the envelope and asks the keyring for it. A row under a key id the keyring does not hold lands sealed ([Rows under a key the device lacks](#rows-under-a-key-the-device-lacks)). A wrong key, a corrupt envelope, or a decrypted `blob_ref` that violates the canonical format fails the round with `client.decrypt_failed`, which is local to the client and not retryable. The code reaches the rejected `sync()` call, the failed progress snapshot and `lastRound.errorCode` in diagnostics, on a worker handle as on a direct client. Install the key, or keep the table out of that client's units ([A protected value shares a row with shared data](#a-protected-value-shares-a-row-with-shared-data)).
 
 `keyIdColumns.patient_notes` must name a non-encrypted string column. Its value selects the write key for each row; the envelope's own key id still selects the correct key when decrypting older data. A `patch` that omits the key-id column resolves it from the stored local row, and a `patch` that writes no encrypted column needs no key. An encode-time selection failure surfaces as `client.encrypt_failed`, a durable per-commit rejection that never aborts the round. The client encodes only the commits a round pushes under its transport gate, so a commit that `pull` or a `through` boundary holds stays pending until a round sends it, and its key can arrive in the meantime. Raw keys install inside the client, worker or native core and never reach the server.
 
@@ -202,7 +202,7 @@ The presence set is the intent, and the server sees only encrypted values for th
 
 ### Sharing a key with a new member
 
-Handing a symmetric key to a new member uses X25519 sealed-box key wrapping, in `@syncular/crypto` (TypeScript) and `ssp2::wrap` (Rust). These utilities sit outside the sync wire protocol; key distribution travels over your own channel or a synced table.
+Handing a symmetric key to a new member uses X25519 sealed-box key wrapping, in `@syncular/crypto` (TypeScript) and `ssp2::wrap` (Rust). These utilities sit outside the sync wire protocol; key distribution travels over your own channel or a synced table. Wrap and unwrap reject an all-zero X25519 shared secret. Unwrap requires a 32-byte recipient private key and a 32-byte authenticated key.
 
 ```ts title="src/keys.ts"
 import { generateKeyPair, wrapKey, unwrapKey } from '@syncular/crypto';

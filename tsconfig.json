@@ -20,6 +20,7 @@
     "packages/react/**/*.tsx",
     "spec/**/*.ts",
     "apps/**/*.ts",
+    "apps/**/*.tsx",
     "examples/**/*.ts",
     "scripts/**/*.ts",
     "bench/**/*.ts",

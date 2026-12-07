@@ -179,7 +179,7 @@ async function authorized(
   const headers = await ask();
   const response = await transfer(message, () => send(headers));
   if (response.status !== 401) return response;
-  await response.body?.cancel();
+  await response.body?.cancel().catch(() => {});
   const renewed = await ask(headers);
   return transfer(message, () => send(renewed));
 }
@@ -269,6 +269,12 @@ export function webSocketRemoteOperationConnector(
         () => new WebSocket(realtimeUrl),
       );
       let opened = false;
+      let closed = false;
+      const notifyClose = () => {
+        if (closed) return;
+        closed = true;
+        handlers.onClose?.();
+      };
       socket.binaryType = 'arraybuffer';
       socket.onopen = () => {
         opened = true;
@@ -297,7 +303,7 @@ export function webSocketRemoteOperationConnector(
         try {
           socket.close();
         } catch {
-          handlers.onClose?.();
+          notifyClose();
         }
       };
       socket.onclose = () => {
@@ -308,7 +314,7 @@ export function webSocketRemoteOperationConnector(
             ),
           );
         }
-        handlers.onClose?.();
+        notifyClose();
       };
     });
 }

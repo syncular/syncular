@@ -230,7 +230,7 @@ function emitSyqlDartRunner(query: AnalyzedQuery): string[] {
   lines.push(
     "    default: throw StateError('invalid generated SYQL statement index');",
     '  }',
-    `  return client.query(sql, params: params).map(${Row}.fromRow).whereType<${Row}>().toList();`,
+    `  return client.query(sql, params: params).map(${Row}.fromRow).toList();`,
     '}',
   );
   return lines;
@@ -255,12 +255,14 @@ function emitClass(query: AnalyzedQuery): string[] {
     .join(', ');
   lines.push(`  const ${Row}({${ctorParams}});`);
   lines.push('');
-  lines.push(`  static ${Row}? fromRow(Map<String, Object?> row) {`);
+  lines.push(`  static ${Row} fromRow(Map<String, Object?> row) {`);
   for (const column of query.columns) {
     if (!column.nullable) {
       const name = snakeToCamel(column.langName);
       lines.push(`    final ${name} = ${rowAccessor(column)};`);
-      lines.push(`    if (${name} == null) return null;`);
+      lines.push(
+        `    if (${name} == null) throw FormatException(${quote(`Invalid or missing column ${column.langName} in ${query.name}`)});`,
+      );
     }
   }
   const args = query.columns
@@ -309,11 +311,11 @@ function emitRunner(query: AnalyzedQuery): string[] {
       .join(', ');
     lines.push(`  final params = <Object?>[${binds}];`);
     lines.push(
-      `  return client.query(${sqlRef}, params: params).map(${Row}.fromRow).whereType<${Row}>().toList();`,
+      `  return client.query(${sqlRef}, params: params).map(${Row}.fromRow).toList();`,
     );
   } else {
     lines.push(
-      `  return client.query(${sqlRef}).map(${Row}.fromRow).whereType<${Row}>().toList();`,
+      `  return client.query(${sqlRef}).map(${Row}.fromRow).toList();`,
     );
   }
   lines.push('}');
@@ -368,14 +370,16 @@ export function emitQueriesDartModule(
       'bool? _queryRowBool(Object? value) {',
       '  if (value is bool) return value;',
       '  if (value is num) return value != 0;',
-      '  return null;',
+      '  if (value == null) return null;',
+      "  throw FormatException('Invalid query boolean');",
       '}',
       '',
       "/// Decode the core's {'\\$bytes': '<hex>'} marshaling (bytes as hex).",
       'List<int>? _queryRowBytes(Object? value) {',
-      '  if (value is! Map) return null;',
+      '  if (value == null) return null;',
+      "  if (value is! Map) throw FormatException('Invalid query bytes');",
       "  final hex = value[r'$bytes'];",
-      '  if (hex is! String || hex.length % 2 != 0) return null;',
+      "  if (hex is! String || hex.length % 2 != 0) throw FormatException('Invalid query bytes');",
       '  return [',
       '    for (var i = 0; i < hex.length; i += 2)',
       '      int.parse(hex.substring(i, i + 2), radix: 16),',

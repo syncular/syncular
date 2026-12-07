@@ -62,8 +62,10 @@
   "devDependencies": {
     "@syncular/typegen": "workspace:*",
     "@types/bun": "latest",
+    "@types/node": "26.1.0",
     "fallow": "^3.53.0",
     "sharp": "^0.35.3",
-    "tsrs": "0.20.1-ts7.1.0-beta"
+    "tsrs": "0.20.1-ts7.1.0-beta",
+    "typescript": "5.9.3"
   }
 }

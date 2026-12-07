@@ -1,4 +1,4 @@
-export const BLOB_COMMIT_REFS = '_syncular_blob_commit_refs';
+import { BLOB_COMMIT_REFS } from './local-tables';
 /**
  * Client-side blob cache + transport (SPEC.md §5.9.7).
  *
@@ -292,3 +292,5 @@ export function deleteUnreferencedCachedBlobs(
 
 export type { BlobRef };
 export { parseBlobRef, serializeBlobRef };
+
+export { BLOB_COMMIT_REFS } from './local-tables';

@@ -212,6 +212,9 @@ export async function wrapKeyWith(
   }
   const ephemeralPublic = await backend.publicFromPrivate(ephemeralPrivate);
   const shared = await backend.sharedSecret(ephemeralPrivate, recipientPublic);
+  if (shared.every((b) => b === 0)) {
+    throw new Error('non-contributory X25519 shared secret');
+  }
   const wrapKey = await deriveWrapKey(shared);
   const wrapped = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -246,6 +249,9 @@ export async function unwrapKey(
   recipientPrivate: Uint8Array,
   backend: X25519Backend = webCryptoX25519,
 ): Promise<Uint8Array> {
+  if (recipientPrivate.byteLength !== 32) {
+    throw new UnwrapError('unwrapKey requires a 32-byte X25519 private key');
+  }
   if (envelope.length < 1 + 32 + NONCE_LENGTH + 16) {
     throw new UnwrapError('wrap envelope truncated');
   }
@@ -257,22 +263,31 @@ export async function unwrapKey(
   const ephemeralPublic = envelope.subarray(1, 33);
   const nonce = envelope.subarray(33, 33 + NONCE_LENGTH);
   const wrapped = envelope.subarray(33 + NONCE_LENGTH);
+  let key: Uint8Array;
   try {
     const shared = await backend.sharedSecret(
       recipientPrivate,
       ephemeralPublic,
     );
+    if (shared.every((b) => b === 0)) {
+      throw new UnwrapError('non-contributory X25519 shared secret');
+    }
     const wrapKey = await deriveWrapKey(shared);
-    return new Uint8Array(
+    key = new Uint8Array(
       await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: toBuffer(nonce), tagLength: 128 },
         wrapKey,
         toBuffer(wrapped),
       ),
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof UnwrapError) throw error;
     throw new UnwrapError(
       'wrap GCM authentication failed (wrong recipient key)',
     );
   }
+  if (key.byteLength !== 32) {
+    throw new UnwrapError('unwrapped key must be 32 bytes');
+  }
+  return key;
 }

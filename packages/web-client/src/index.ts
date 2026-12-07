@@ -27,6 +27,8 @@ export type { EncryptionKeyringConfig } from './encryption';
 export * from './errors';
 export * from './http';
 export * from './invalidation';
+/** @deprecated Use ChangeAccumulator. */
+export { ChangeAccumulator as Invalidation } from './invalidation';
 export * from './leader-lock';
 export * from './local-purge';
 export * from './local-rebootstrap';

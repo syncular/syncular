@@ -339,6 +339,9 @@ the first read and on every reactive re-read. A value that does not match the
 analyzed result type throws `QueryResultDecodeError`. Raw `client.query()` and
 `useRawSql()` stay storage-shaped unless the caller supplies a mapper.
 
+The Dart runner decodes every result row with `fromRow`. A missing required
+column throws `FormatException`. Invalid result types throw during decoding.
+
 Each Rust query is a snake-case module. `Params::new` takes the required inputs,
 and `select(&params)` exposes the exact checked SQL and binds for diagnostics.
 `run` executes a typed local read, and `snapshot` returns typed rows, the local

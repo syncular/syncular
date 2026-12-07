@@ -286,6 +286,3 @@ export function invalidationFromChange(
 }
 
 export class InvalidationEmitter extends ChangeEmitter<InvalidationEvent> {}
-
-/** @deprecated Use {@link ChangeAccumulator}. */
-export { ChangeAccumulator as Invalidation };

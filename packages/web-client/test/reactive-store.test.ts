@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
   type ClientChangeBatch,
   type CommitOutcome,
@@ -490,6 +490,41 @@ describe('leader link recovery', () => {
     });
     store.dispose();
   });
+});
+
+test('disposing a queued window claim skips its read and edit', async () => {
+  const client = new FakeReactiveClient();
+  const readWindow = spyOn(client, 'windowState');
+  const store = new ReactiveClientStore(client);
+  const retained = store.retainWindow(BASE, ['p1']);
+  store.dispose();
+
+  await expect(retained.ready).rejects.toMatchObject({
+    code: 'client.reactive_store_disposed',
+  });
+  await drainMicrotasks();
+  expect(readWindow).not.toHaveBeenCalled();
+  expect(client.setWindowCalls).toEqual([]);
+});
+
+test('disposing during a window read skips the rest of the batch', async () => {
+  const client = new FakeReactiveClient();
+  const store = new ReactiveClientStore(client);
+  const readWindow = spyOn(client, 'windowState').mockImplementationOnce(() => {
+    store.dispose();
+    return { units: [], pending: [], revoked: [] };
+  });
+  const first = store.retainWindow(BASE, ['p1']);
+  const second = store.retainWindow({ ...BASE, variable: 'other' }, ['p2']);
+
+  const results = await Promise.allSettled([first.ready, second.ready]);
+  expect(results).toMatchObject([
+    { status: 'rejected', reason: { code: 'client.reactive_store_disposed' } },
+    { status: 'rejected', reason: { code: 'client.reactive_store_disposed' } },
+  ]);
+  await drainMicrotasks();
+  expect(readWindow).toHaveBeenCalledTimes(1);
+  expect(client.setWindowCalls).toEqual([]);
 });
 
 describe('rejected claim recovery (SPEC §7.8)', () => {

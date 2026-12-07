@@ -9,7 +9,13 @@
  * comment-typed param, and an aggregate fallback column.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -412,7 +418,7 @@ describe('native toolchains accept the committed goldens', () => {
       .map((name) => join(FIXTURE, name));
   const accepts = (command: readonly string[]) => {
     const result = Bun.spawnSync([...command]);
-    expect(result.exitCode === 0 ? '' : result.stderr.toString()).toBe('');
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
   };
 
   test.skipIf(!toolchains.includes('swift'))(
@@ -449,6 +455,65 @@ describe('native toolchains accept the committed goldens', () => {
     () => {
       for (const file of goldens('.dart'))
         accepts(['dart', 'format', '--output=none', file]);
+    },
+  );
+
+  test.skipIf(!toolchains.includes('dart'))(
+    'dart query runners throw when a row fails to decode',
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), 'syncular-dart-query-'));
+      try {
+        const path = join(dir, 'query_test.dart');
+        writeFileSync(
+          path,
+          outputFor(QUERY_FILES.dart).replace(
+            "import 'package:syncular/syncular.dart';",
+            '',
+          ) +
+            `
+class SyncularClient {
+  final List<Map<String, Object?>> rows;
+  SyncularClient(this.rows);
+  List<Map<String, Object?>> query(String sql, {List<Object?>? params}) => rows;
+}
+
+void expectFormatException(void Function() run) {
+  try {
+    run();
+  } on FormatException {
+    return;
+  }
+  throw StateError('Expected FormatException');
+}
+
+void main() {
+  final valid = {'id': 'kept', 'isDone': 1, 'maybeDone': null};
+  final decoded = syncularBooleanResultsQuery(SyncularClient([valid])).single;
+  if (decoded.id != 'kept' || !decoded.isDone || decoded.maybeDone != null) {
+    throw StateError('Valid row decoded incorrectly');
+  }
+  expectFormatException(() => syncularBooleanResultsQuery(SyncularClient([
+    valid,
+    {'id': 'invalid', 'isDone': null},
+  ])));
+  expectFormatException(() => syncularBooleanResultsQuery(SyncularClient([
+    {'id': 'invalid', 'isDone': 0, 'maybeDone': 'invalid'},
+  ])));
+  expectFormatException(() => syncularDocValueTypesQuery(
+    SyncularClient([{'id': 'invalid', 'attachment': []}]),
+    id: 'invalid',
+  ));
+  expectFormatException(() => syncularFacilityDocsQuery(
+    SyncularClient([{}]),
+    orgId: 'host',
+  ));
+}
+`,
+        );
+        accepts(['dart', path]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   );
 });

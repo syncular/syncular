@@ -24,14 +24,16 @@ class SyqlQueryInputException implements Exception {
 bool? _queryRowBool(Object? value) {
   if (value is bool) return value;
   if (value is num) return value != 0;
-  return null;
+  if (value == null) return null;
+  throw FormatException('Invalid query boolean');
 }
 
 /// Decode the core's {'\$bytes': '<hex>'} marshaling (bytes as hex).
 List<int>? _queryRowBytes(Object? value) {
-  if (value is! Map) return null;
+  if (value == null) return null;
+  if (value is! Map) throw FormatException('Invalid query bytes');
   final hex = value[r'$bytes'];
-  if (hex is! String || hex.length % 2 != 0) return null;
+  if (hex is! String || hex.length % 2 != 0) throw FormatException('Invalid query bytes');
   return [
     for (var i = 0; i < hex.length; i += 2)
       int.parse(hex.substring(i, i + 2), radix: 16),
@@ -52,11 +54,11 @@ class BooleanResultsRow {
 
   const BooleanResultsRow({required this.id, required this.isDone, this.maybeDone});
 
-  static BooleanResultsRow? fromRow(Map<String, Object?> row) {
+  static BooleanResultsRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in booleanResults');
     final isDone = _queryRowBool(row['isDone']);
-    if (isDone == null) return null;
+    if (isDone == null) throw FormatException('Invalid or missing column isDone in booleanResults');
     return BooleanResultsRow(id: id, isDone: isDone, maybeDone: _queryRowBool(row['maybeDone']));
   }
 }
@@ -68,9 +70,9 @@ class FindDocByOrgRow {
 
   const FindDocByOrgRow({required this.id, this.body});
 
-  static FindDocByOrgRow? fromRow(Map<String, Object?> row) {
+  static FindDocByOrgRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in findDocByOrg');
     return FindDocByOrgRow(id: id, body: row['body'] as String?);
   }
 }
@@ -84,9 +86,9 @@ class DocValueTypesRow {
 
   const DocValueTypesRow({required this.id, this.attachment, this.bodyDoc, this.remoteBlob});
 
-  static DocValueTypesRow? fromRow(Map<String, Object?> row) {
+  static DocValueTypesRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in docValueTypes');
     return DocValueTypesRow(id: id, attachment: _queryRowBytes(row['attachment']), bodyDoc: _queryRowBytes(row['bodyDoc']), remoteBlob: row['remoteBlob'] as String?);
   }
 }
@@ -99,11 +101,11 @@ class DocWithBodyRow {
 
   const DocWithBodyRow({required this.docId, this.body, required this.taskTitle});
 
-  static DocWithBodyRow? fromRow(Map<String, Object?> row) {
+  static DocWithBodyRow fromRow(Map<String, Object?> row) {
     final docId = row['docId'] as String?;
-    if (docId == null) return null;
+    if (docId == null) throw FormatException('Invalid or missing column docId in docWithBody');
     final taskTitle = row['taskTitle'] as String?;
-    if (taskTitle == null) return null;
+    if (taskTitle == null) throw FormatException('Invalid or missing column taskTitle in docWithBody');
     return DocWithBodyRow(docId: docId, body: row['body'] as String?, taskTitle: taskTitle);
   }
 }
@@ -115,9 +117,9 @@ class DocsInProjectRow {
 
   const DocsInProjectRow({required this.id, this.body});
 
-  static DocsInProjectRow? fromRow(Map<String, Object?> row) {
+  static DocsInProjectRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in docsInProject');
     return DocsInProjectRow(id: id, body: row['body'] as String?);
   }
 }
@@ -129,11 +131,11 @@ class HostBooleanRow {
 
   const HostBooleanRow({required this.id, required this.done});
 
-  static HostBooleanRow? fromRow(Map<String, Object?> row) {
+  static HostBooleanRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in hostBoolean');
     final done = _queryRowBool(row['done']);
-    if (done == null) return null;
+    if (done == null) throw FormatException('Invalid or missing column done in hostBoolean');
     return HostBooleanRow(id: id, done: done);
   }
 }
@@ -148,13 +150,13 @@ class ListProjectTasksRow {
 
   const ListProjectTasksRow({required this.id, required this.title, required this.done, this.priority, this.estimate});
 
-  static ListProjectTasksRow? fromRow(Map<String, Object?> row) {
+  static ListProjectTasksRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in listProjectTasks');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in listProjectTasks');
     final done = _queryRowBool(row['done']);
-    if (done == null) return null;
+    if (done == null) throw FormatException('Invalid or missing column done in listProjectTasks');
     return ListProjectTasksRow(id: id, title: title, done: done, priority: (row['priority'] as num?)?.toInt(), estimate: (row['estimate'] as num?)?.toDouble());
   }
 }
@@ -167,11 +169,11 @@ class OuterJoinValuesRow {
 
   const OuterJoinValuesRow({required this.taskId, required this.title, this.docBody});
 
-  static OuterJoinValuesRow? fromRow(Map<String, Object?> row) {
+  static OuterJoinValuesRow fromRow(Map<String, Object?> row) {
     final taskId = row['taskId'] as String?;
-    if (taskId == null) return null;
+    if (taskId == null) throw FormatException('Invalid or missing column taskId in outerJoinValues');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in outerJoinValues');
     return OuterJoinValuesRow(taskId: taskId, title: title, docBody: row['docBody'] as String?);
   }
 }
@@ -183,9 +185,9 @@ class ProjectDocCountRow {
 
   const ProjectDocCountRow({required this.projectId, this.docCount});
 
-  static ProjectDocCountRow? fromRow(Map<String, Object?> row) {
+  static ProjectDocCountRow fromRow(Map<String, Object?> row) {
     final projectId = row['projectId'] as String?;
-    if (projectId == null) return null;
+    if (projectId == null) throw FormatException('Invalid or missing column projectId in projectDocCount');
     return ProjectDocCountRow(projectId: projectId, docCount: (row['docCount'] as num?)?.toInt());
   }
 }
@@ -198,11 +200,11 @@ class ReportingTasksByPriorityRow {
 
   const ReportingTasksByPriorityRow({required this.id, required this.title, this.priority});
 
-  static ReportingTasksByPriorityRow? fromRow(Map<String, Object?> row) {
+  static ReportingTasksByPriorityRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in reportingTasksByPriority');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in reportingTasksByPriority');
     return ReportingTasksByPriorityRow(id: id, title: title, priority: (row['priority'] as num?)?.toInt());
   }
 }
@@ -215,13 +217,13 @@ class ReportOpenTasksRow {
 
   const ReportOpenTasksRow({required this.id, required this.title, required this.done});
 
-  static ReportOpenTasksRow? fromRow(Map<String, Object?> row) {
+  static ReportOpenTasksRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in reportOpenTasks');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in reportOpenTasks');
     final done = _queryRowBool(row['done']);
-    if (done == null) return null;
+    if (done == null) throw FormatException('Invalid or missing column done in reportOpenTasks');
     return ReportOpenTasksRow(id: id, title: title, done: done);
   }
 }
@@ -234,11 +236,11 @@ class ReportDocScoresRow {
 
   const ReportDocScoresRow({required this.id, required this.orgId, this.score});
 
-  static ReportDocScoresRow? fromRow(Map<String, Object?> row) {
+  static ReportDocScoresRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in reportDocScores');
     final orgId = row['orgId'] as String?;
-    if (orgId == null) return null;
+    if (orgId == null) throw FormatException('Invalid or missing column orgId in reportDocScores');
     return ReportDocScoresRow(id: id, orgId: orgId, score: (row['score'] as num?)?.toDouble());
   }
 }
@@ -250,11 +252,11 @@ class TaskTitlesRow {
 
   const TaskTitlesRow({required this.id, required this.title});
 
-  static TaskTitlesRow? fromRow(Map<String, Object?> row) {
+  static TaskTitlesRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in taskTitles');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in taskTitles');
     return TaskTitlesRow(id: id, title: title);
   }
 }
@@ -269,11 +271,11 @@ class TaskValueTypesRow {
 
   const TaskValueTypesRow({required this.id, required this.done, this.priority, this.estimate, this.meta});
 
-  static TaskValueTypesRow? fromRow(Map<String, Object?> row) {
+  static TaskValueTypesRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in taskValueTypes');
     final done = _queryRowBool(row['done']);
-    if (done == null) return null;
+    if (done == null) throw FormatException('Invalid or missing column done in taskValueTypes');
     return TaskValueTypesRow(id: id, done: done, priority: (row['priority'] as num?)?.toInt(), estimate: (row['estimate'] as num?)?.toDouble(), meta: row['meta'] as String?);
   }
 }
@@ -285,11 +287,11 @@ class TasksInProjectsRow {
 
   const TasksInProjectsRow({required this.id, required this.title});
 
-  static TasksInProjectsRow? fromRow(Map<String, Object?> row) {
+  static TasksInProjectsRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in tasksInProjects');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in tasksInProjects');
     return TasksInProjectsRow(id: id, title: title);
   }
 }
@@ -301,11 +303,11 @@ class TasksSinceRow {
 
   const TasksSinceRow({required this.id, required this.title});
 
-  static TasksSinceRow? fromRow(Map<String, Object?> row) {
+  static TasksSinceRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in tasksSince');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in tasksSince');
     return TasksSinceRow(id: id, title: title);
   }
 }
@@ -317,11 +319,11 @@ class TaskRevisionsRow {
 
   const TaskRevisionsRow({required this.taskId, required this.revisionId});
 
-  static TaskRevisionsRow? fromRow(Map<String, Object?> row) {
+  static TaskRevisionsRow fromRow(Map<String, Object?> row) {
     final taskId = row['taskId'] as String?;
-    if (taskId == null) return null;
+    if (taskId == null) throw FormatException('Invalid or missing column taskId in taskRevisions');
     final revisionId = row['revisionId'] as String?;
-    if (revisionId == null) return null;
+    if (revisionId == null) throw FormatException('Invalid or missing column revisionId in taskRevisions');
     return TaskRevisionsRow(taskId: taskId, revisionId: revisionId);
   }
 }
@@ -335,13 +337,13 @@ class FacilityDocsRow {
 
   const FacilityDocsRow({required this.id, required this.orgId, required this.projectId, this.body});
 
-  static FacilityDocsRow? fromRow(Map<String, Object?> row) {
+  static FacilityDocsRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in facilityDocs');
     final orgId = row['orgId'] as String?;
-    if (orgId == null) return null;
+    if (orgId == null) throw FormatException('Invalid or missing column orgId in facilityDocs');
     final projectId = row['projectId'] as String?;
-    if (projectId == null) return null;
+    if (projectId == null) throw FormatException('Invalid or missing column projectId in facilityDocs');
     return FacilityDocsRow(id: id, orgId: orgId, projectId: projectId, body: row['body'] as String?);
   }
 }
@@ -354,11 +356,11 @@ class JoinedSyncCoverageRow {
 
   const JoinedSyncCoverageRow({required this.taskId, required this.docId, this.body});
 
-  static JoinedSyncCoverageRow? fromRow(Map<String, Object?> row) {
+  static JoinedSyncCoverageRow fromRow(Map<String, Object?> row) {
     final taskId = row['taskId'] as String?;
-    if (taskId == null) return null;
+    if (taskId == null) throw FormatException('Invalid or missing column taskId in joinedSyncCoverage');
     final docId = row['docId'] as String?;
-    if (docId == null) return null;
+    if (docId == null) throw FormatException('Invalid or missing column docId in joinedSyncCoverage');
     return JoinedSyncCoverageRow(taskId: taskId, docId: docId, body: row['body'] as String?);
   }
 }
@@ -371,13 +373,13 @@ class TaskPriorityPeersRow {
 
   const TaskPriorityPeersRow({required this.taskId, required this.peerId, required this.title});
 
-  static TaskPriorityPeersRow? fromRow(Map<String, Object?> row) {
+  static TaskPriorityPeersRow fromRow(Map<String, Object?> row) {
     final taskId = row['taskId'] as String?;
-    if (taskId == null) return null;
+    if (taskId == null) throw FormatException('Invalid or missing column taskId in taskPriorityPeers');
     final peerId = row['peerId'] as String?;
-    if (peerId == null) return null;
+    if (peerId == null) throw FormatException('Invalid or missing column peerId in taskPriorityPeers');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in taskPriorityPeers');
     return TaskPriorityPeersRow(taskId: taskId, peerId: peerId, title: title);
   }
 }
@@ -389,9 +391,9 @@ class TaskMetaFilterRow {
 
   const TaskMetaFilterRow({required this.id, this.meta});
 
-  static TaskMetaFilterRow? fromRow(Map<String, Object?> row) {
+  static TaskMetaFilterRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in taskMetaFilter');
     return TaskMetaFilterRow(id: id, meta: row['meta'] as String?);
   }
 }
@@ -408,13 +410,13 @@ class SearchTasksRow {
 
   const SearchTasksRow({required this.id, required this.title, required this.done, this.priority, this.estimatedAt});
 
-  static SearchTasksRow? fromRow(Map<String, Object?> row) {
+  static SearchTasksRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in searchTasks');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in searchTasks');
     final done = _queryRowBool(row['done']);
-    if (done == null) return null;
+    if (done == null) throw FormatException('Invalid or missing column done in searchTasks');
     return SearchTasksRow(id: id, title: title, done: done, priority: (row['priority'] as num?)?.toInt(), estimatedAt: (row['estimatedAt'] as num?)?.toInt());
   }
 }
@@ -433,11 +435,11 @@ class TaskEstimateRangeRow {
 
   const TaskEstimateRangeRow({required this.id, required this.title, this.estimate});
 
-  static TaskEstimateRangeRow? fromRow(Map<String, Object?> row) {
+  static TaskEstimateRangeRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in taskEstimateRange');
     final title = row['title'] as String?;
-    if (title == null) return null;
+    if (title == null) throw FormatException('Invalid or missing column title in taskEstimateRange');
     return TaskEstimateRangeRow(id: id, title: title, estimate: (row['estimate'] as num?)?.toDouble());
   }
 }
@@ -449,7 +451,7 @@ const String _booleanResultsSql = 'SELECT t.id, t.done AS "isDone", t.reviewed A
 
 /// Run the booleanResults named query (SELECT-only).
 List<BooleanResultsRow> syncularBooleanResultsQuery(SyncularClient client) {
-  return client.query(_booleanResultsSql).map(BooleanResultsRow.fromRow).whereType<BooleanResultsRow>().toList();
+  return client.query(_booleanResultsSql).map(BooleanResultsRow.fromRow).toList();
 }
 
 /// Tables the findDocByOrg query reads (exact invalidation set).
@@ -460,7 +462,7 @@ const String _findDocByOrgSql = 'SELECT id, body FROM docs WHERE org_id = ? ORDE
 /// Run the findDocByOrg named query (SELECT-only).
 List<FindDocByOrgRow> syncularFindDocByOrgQuery(SyncularClient client, {required String orgId}) {
   final params = <Object?>[orgId];
-  return client.query(_findDocByOrgSql, params: params).map(FindDocByOrgRow.fromRow).whereType<FindDocByOrgRow>().toList();
+  return client.query(_findDocByOrgSql, params: params).map(FindDocByOrgRow.fromRow).toList();
 }
 
 /// Tables the docValueTypes query reads (exact invalidation set).
@@ -471,7 +473,7 @@ const String _docValueTypesSql = 'SELECT id, attachment, body_doc AS "bodyDoc", 
 /// Run the docValueTypes named query (SELECT-only).
 List<DocValueTypesRow> syncularDocValueTypesQuery(SyncularClient client, {required String id}) {
   final params = <Object?>[id];
-  return client.query(_docValueTypesSql, params: params).map(DocValueTypesRow.fromRow).whereType<DocValueTypesRow>().toList();
+  return client.query(_docValueTypesSql, params: params).map(DocValueTypesRow.fromRow).toList();
 }
 
 /// Tables the docWithBody query reads (exact invalidation set).
@@ -482,7 +484,7 @@ const String _docWithBodySql = 'SELECT d.id AS "docId", d.body, t.title AS "task
 /// Run the docWithBody named query (SELECT-only).
 List<DocWithBodyRow> syncularDocWithBodyQuery(SyncularClient client, {required String orgId}) {
   final params = <Object?>[orgId];
-  return client.query(_docWithBodySql, params: params).map(DocWithBodyRow.fromRow).whereType<DocWithBodyRow>().toList();
+  return client.query(_docWithBodySql, params: params).map(DocWithBodyRow.fromRow).toList();
 }
 
 /// Tables the docsInProject query reads (exact invalidation set).
@@ -493,7 +495,7 @@ const String _docsInProjectSql = 'SELECT id, body FROM docs WHERE org_id = ? AND
 /// Run the docsInProject named query (SELECT-only).
 List<DocsInProjectRow> syncularDocsInProjectQuery(SyncularClient client, {required String orgId, required String projectId}) {
   final params = <Object?>[orgId, projectId];
-  return client.query(_docsInProjectSql, params: params).map(DocsInProjectRow.fromRow).whereType<DocsInProjectRow>().toList();
+  return client.query(_docsInProjectSql, params: params).map(DocsInProjectRow.fromRow).toList();
 }
 
 /// Tables the hostBoolean query reads (exact invalidation set).
@@ -504,7 +506,7 @@ const String _hostBooleanSql = 'SELECT id, done FROM tasks WHERE project_id = ? 
 /// Run the hostBoolean named query (SELECT-only).
 List<HostBooleanRow> syncularHostBooleanQuery(SyncularClient client, {required String projectId}) {
   final params = <Object?>[projectId];
-  return client.query(_hostBooleanSql, params: params).map(HostBooleanRow.fromRow).whereType<HostBooleanRow>().toList();
+  return client.query(_hostBooleanSql, params: params).map(HostBooleanRow.fromRow).toList();
 }
 
 /// Tables the listProjectTasks query reads (exact invalidation set).
@@ -515,7 +517,7 @@ const String _listProjectTasksSql = 'SELECT id, title, done, priority, estimate 
 /// Run the listProjectTasks named query (SELECT-only).
 List<ListProjectTasksRow> syncularListProjectTasksQuery(SyncularClient client, {required String projectId}) {
   final params = <Object?>[projectId];
-  return client.query(_listProjectTasksSql, params: params).map(ListProjectTasksRow.fromRow).whereType<ListProjectTasksRow>().toList();
+  return client.query(_listProjectTasksSql, params: params).map(ListProjectTasksRow.fromRow).toList();
 }
 
 /// Tables the outerJoinValues query reads (exact invalidation set).
@@ -526,7 +528,7 @@ const String _outerJoinValuesSql = 'SELECT t.id AS "taskId", t.title, d.body AS 
 /// Run the outerJoinValues named query (SELECT-only).
 List<OuterJoinValuesRow> syncularOuterJoinValuesQuery(SyncularClient client, {required String taskId}) {
   final params = <Object?>[taskId];
-  return client.query(_outerJoinValuesSql, params: params).map(OuterJoinValuesRow.fromRow).whereType<OuterJoinValuesRow>().toList();
+  return client.query(_outerJoinValuesSql, params: params).map(OuterJoinValuesRow.fromRow).toList();
 }
 
 /// Tables the projectDocCount query reads (exact invalidation set).
@@ -536,7 +538,7 @@ const String _projectDocCountSql = 'SELECT project_id AS "projectId", count(*) A
 
 /// Run the projectDocCount named query (SELECT-only).
 List<ProjectDocCountRow> syncularProjectDocCountQuery(SyncularClient client) {
-  return client.query(_projectDocCountSql).map(ProjectDocCountRow.fromRow).whereType<ProjectDocCountRow>().toList();
+  return client.query(_projectDocCountSql).map(ProjectDocCountRow.fromRow).toList();
 }
 
 /// Tables the reportingTasksByPriority query reads (exact invalidation set).
@@ -547,7 +549,7 @@ const String _reportingTasksByPrioritySql = 'SELECT id, title, priority FROM tas
 /// Run the reportingTasksByPriority named query (SELECT-only).
 List<ReportingTasksByPriorityRow> syncularReportingTasksByPriorityQuery(SyncularClient client, {required int priority}) {
   final params = <Object?>[priority];
-  return client.query(_reportingTasksByPrioritySql, params: params).map(ReportingTasksByPriorityRow.fromRow).whereType<ReportingTasksByPriorityRow>().toList();
+  return client.query(_reportingTasksByPrioritySql, params: params).map(ReportingTasksByPriorityRow.fromRow).toList();
 }
 
 /// Tables the reportOpenTasks query reads (exact invalidation set).
@@ -558,7 +560,7 @@ const String _reportOpenTasksSql = 'SELECT id, title, done FROM tasks WHERE proj
 /// Run the reportOpenTasks named query (SELECT-only).
 List<ReportOpenTasksRow> syncularReportOpenTasksQuery(SyncularClient client, {required String projectId}) {
   final params = <Object?>[projectId];
-  return client.query(_reportOpenTasksSql, params: params).map(ReportOpenTasksRow.fromRow).whereType<ReportOpenTasksRow>().toList();
+  return client.query(_reportOpenTasksSql, params: params).map(ReportOpenTasksRow.fromRow).toList();
 }
 
 /// Tables the reportDocScores query reads (exact invalidation set).
@@ -569,7 +571,7 @@ const String _reportDocScoresSql = 'SELECT id, org_id AS "orgId", score FROM doc
 /// Run the reportDocScores named query (SELECT-only).
 List<ReportDocScoresRow> syncularReportDocScoresQuery(SyncularClient client, {required double minScore}) {
   final params = <Object?>[minScore];
-  return client.query(_reportDocScoresSql, params: params).map(ReportDocScoresRow.fromRow).whereType<ReportDocScoresRow>().toList();
+  return client.query(_reportDocScoresSql, params: params).map(ReportDocScoresRow.fromRow).toList();
 }
 
 /// Tables the taskTitles query reads (exact invalidation set).
@@ -579,7 +581,7 @@ const String _taskTitlesSql = 'SELECT id, title FROM tasks';
 
 /// Run the taskTitles named query (SELECT-only).
 List<TaskTitlesRow> syncularTaskTitlesQuery(SyncularClient client) {
-  return client.query(_taskTitlesSql).map(TaskTitlesRow.fromRow).whereType<TaskTitlesRow>().toList();
+  return client.query(_taskTitlesSql).map(TaskTitlesRow.fromRow).toList();
 }
 
 /// Tables the taskValueTypes query reads (exact invalidation set).
@@ -590,7 +592,7 @@ const String _taskValueTypesSql = 'SELECT id, done, priority, estimate, meta FRO
 /// Run the taskValueTypes named query (SELECT-only).
 List<TaskValueTypesRow> syncularTaskValueTypesQuery(SyncularClient client, {required String id}) {
   final params = <Object?>[id];
-  return client.query(_taskValueTypesSql, params: params).map(TaskValueTypesRow.fromRow).whereType<TaskValueTypesRow>().toList();
+  return client.query(_taskValueTypesSql, params: params).map(TaskValueTypesRow.fromRow).toList();
 }
 
 /// Tables the tasksInProjects query reads (exact invalidation set).
@@ -601,7 +603,7 @@ const String _tasksInProjectsSql = 'SELECT id, title FROM tasks WHERE project_id
 /// Run the tasksInProjects named query (SELECT-only).
 List<TasksInProjectsRow> syncularTasksInProjectsQuery(SyncularClient client, {required String first, required String second}) {
   final params = <Object?>[first, second];
-  return client.query(_tasksInProjectsSql, params: params).map(TasksInProjectsRow.fromRow).whereType<TasksInProjectsRow>().toList();
+  return client.query(_tasksInProjectsSql, params: params).map(TasksInProjectsRow.fromRow).toList();
 }
 
 /// Tables the tasksSince query reads (exact invalidation set).
@@ -612,7 +614,7 @@ const String _tasksSinceSql = 'SELECT id, title FROM tasks WHERE estimated_at > 
 /// Run the tasksSince named query (SELECT-only).
 List<TasksSinceRow> syncularTasksSinceQuery(SyncularClient client, {required int sinceMs}) {
   final params = <Object?>[sinceMs];
-  return client.query(_tasksSinceSql, params: params).map(TasksSinceRow.fromRow).whereType<TasksSinceRow>().toList();
+  return client.query(_tasksSinceSql, params: params).map(TasksSinceRow.fromRow).toList();
 }
 
 /// Tables the taskRevisions query reads (exact invalidation set).
@@ -628,7 +630,7 @@ List<TaskRevisionsRow> syncularTaskRevisionsQuery(SyncularClient client, {requir
     case 0: sql = 'select t.id AS "taskId", r.id AS "revisionId" from tasks as t join doc_revisions as r on r.doc_id = t.id where t.project_id = ? and r.org_id = ? and r.project_id = ? order by t.id, r.id'; params = <Object?>[projectId, orgId, revisionProjectId]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(TaskRevisionsRow.fromRow).whereType<TaskRevisionsRow>().toList();
+  return client.query(sql, params: params).map(TaskRevisionsRow.fromRow).toList();
 }
 
 /// Tables the facilityDocs query reads (exact invalidation set).
@@ -644,7 +646,7 @@ List<FacilityDocsRow> syncularFacilityDocsQuery(SyncularClient client, {required
     case 0: sql = 'select docs.id, docs.org_id AS "orgId", docs.project_id AS "projectId", docs.body from docs where docs.org_id = ? order by docs.id'; params = <Object?>[orgId]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(FacilityDocsRow.fromRow).whereType<FacilityDocsRow>().toList();
+  return client.query(sql, params: params).map(FacilityDocsRow.fromRow).toList();
 }
 
 /// Tables the joinedSyncCoverage query reads (exact invalidation set).
@@ -660,7 +662,7 @@ List<JoinedSyncCoverageRow> syncularJoinedSyncCoverageQuery(SyncularClient clien
     case 0: sql = 'select t.id AS "taskId", d.id AS "docId", d.body from tasks as t join docs as d on d.project_id = t.project_id where t.project_id = ? and d.org_id = ? order by t.id, d.id'; params = <Object?>[projectId, orgId]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(JoinedSyncCoverageRow.fromRow).whereType<JoinedSyncCoverageRow>().toList();
+  return client.query(sql, params: params).map(JoinedSyncCoverageRow.fromRow).toList();
 }
 
 /// Tables the taskPriorityPeers query reads (exact invalidation set).
@@ -676,7 +678,7 @@ List<TaskPriorityPeersRow> syncularTaskPriorityPeersQuery(SyncularClient client,
     case 0: sql = 'select a.id AS "taskId", b.id AS "peerId", b.title from tasks as a join tasks as b on b.priority = a.priority and b.id <> a.id where a.project_id = ?1 and b.project_id = ?1 order by a.id, b.id'; params = <Object?>[projectId]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(TaskPriorityPeersRow.fromRow).whereType<TaskPriorityPeersRow>().toList();
+  return client.query(sql, params: params).map(TaskPriorityPeersRow.fromRow).toList();
 }
 
 /// Tables the taskMetaFilter query reads (exact invalidation set).
@@ -694,7 +696,7 @@ List<TaskMetaFilterRow> syncularTaskMetaFilterQuery(SyncularClient client, {requ
     case 1: sql = 'select id, meta from tasks where tasks.project_id = ? and ( meta is ?) order by id'; params = <Object?>[projectId, meta.isPresent ? meta.value : null]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(TaskMetaFilterRow.fromRow).whereType<TaskMetaFilterRow>().toList();
+  return client.query(sql, params: params).map(TaskMetaFilterRow.fromRow).toList();
 }
 
 /// Tables the searchTasks query reads (exact invalidation set).
@@ -718,7 +720,7 @@ List<SearchTasksRow> syncularSearchTasksQuery(SyncularClient client, {required S
     case 5: sql = 'select id, title, done, priority, estimated_at AS "estimatedAt" from tasks where tasks.project_id = ? and case when ? = 0 then 1 else ( ( title like \'%\' || ? || \'%\' )) end and case when ? = 0 then 1 else ( priority >= ?) end and case when ? = 0 then 1 else ( done = 0 ) end order by title desc, id desc limit min(coalesce(?, 50), 200)'; params = <Object?>[projectId, needle != null, needle, minPriority != null, minPriority, openOnly, effectivePageSize]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(SearchTasksRow.fromRow).whereType<SearchTasksRow>().toList();
+  return client.query(sql, params: params).map(SearchTasksRow.fromRow).toList();
 }
 
 /// Tables the taskEstimateRange query reads (exact invalidation set).
@@ -736,5 +738,5 @@ List<TaskEstimateRangeRow> syncularTaskEstimateRangeQuery(SyncularClient client,
     case 1: sql = 'select id, title, estimate from tasks where tasks.project_id = ? and ( estimated_at between ? and ?)'; params = <Object?>[projectId, range == null ? null : range.start, range == null ? null : range.end]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(TaskEstimateRangeRow.fromRow).whereType<TaskEstimateRangeRow>().toList();
+  return client.query(sql, params: params).map(TaskEstimateRangeRow.fromRow).toList();
 }

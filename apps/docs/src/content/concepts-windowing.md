@@ -175,7 +175,7 @@ A query whose claim was rejected shows phase `error` with the rejection. The sto
 
 Claims compose. If two mounted consumers require `{A,B}` and `{B,C}` on the same base, the effective core window is `{A,B,C}`. Unmounting the first drops only `A` and cannot overwrite the second consumer's claim.
 
-The window registry persists across restarts, and claims arrive in render order. Before its first edit of a base, the store reads the window state and keeps every unit registered at that read until one of its claims names the unit. After a reload, a query that claims one of seven held units therefore keeps all seven while the app's retention claim is still on its way. Once a claim has named a unit, the unit leaves the window when no claim names it. A held unit that no claim names stays registered; to drop it, claim it once and release the claim. Disposing the store releases the units its claims named and keeps the rest.
+The window registry persists across restarts, and claims arrive in render order. Before its first edit of a base, the store reads the window state and keeps every unit registered at that read until one of its claims names the unit. After a reload, a query that claims one of seven held units therefore keeps all seven while the app's retention claim is still on its way. Once a claim has named a unit, the unit leaves the window when no claim names it. A held unit that no claim names stays registered; to drop it, claim it once and release the claim. Disposing the store cancels queued claims before they read or edit the window. It releases the units its applied claims named and keeps the rest.
 
 The lower-level API serves prefetching, retention policies, and runtime-built queries:
 

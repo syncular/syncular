@@ -4907,7 +4907,8 @@ declared.
 
 `crdt` is absent by rule 2 above. On decrypt, the plaintext bytes are parsed
 back per `declaredType` (a `json`/`blob_ref` value is re-validated exactly as
-the row codec would, §2.4); a parse failure is `client.decrypt_failed`.
+the row codec would, §2.4). A parse failure or a resolved key whose
+length differs from 32 bytes is `client.decrypt_failed`.
 
 **Key selection — `keyId` and the keyring.** Every client host takes one
 keyring shape, `{ keys, keyIdColumns }`: `keys` maps a `keyId` to its
@@ -5335,6 +5336,9 @@ key `P`:
    wrapped (K.len + 16)`** — a self-contained blob the recipient unwraps
    with their private key by recomputing `shared = X25519(recipientPriv,
    E)` and the same HKDF.
+
+Wrap and unwrap reject an all-zero X25519 shared secret. Unwrap requires a
+32-byte recipient private key and a 32-byte authenticated plaintext key.
 
 Key **distribution** rides the app's own channel or a **synced table of
 wrapped keys** (the recommended pattern): a table whose rows are

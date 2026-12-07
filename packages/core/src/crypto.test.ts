@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { serializeBlobRef } from './blob-ref';
 import {
   type DeclaredType,
   DecryptError,
@@ -16,11 +17,16 @@ const FIXED_NONCE = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 const fixedNonce = () => FIXED_NONCE.slice();
 const provider = (id: string) => (id === 'k1' ? KEY : undefined);
 
+const blobRef = serializeBlobRef({
+  blobId: `sha256:${'ab'.repeat(32)}`,
+  byteLength: 3,
+});
 const cases: ReadonlyArray<[DeclaredType, PlainValue]> = [
   ['string', 'hello world'],
+  ['string', '\ufeffleading U+FEFF'],
   ['string', '𝔘nicode non-BMP 🔐'],
   ['json', '{"a":1,"b":[true,null]}'],
-  ['blob_ref', '{"blobId":"abc","size":1}'],
+  ['blob_ref', blobRef],
   ['integer', 9007199254740991],
   ['integer', -9007199254740991],
   ['float', Math.PI],
@@ -126,6 +132,28 @@ describe('§5.11 encrypt/decrypt', () => {
     const a = await encryptValue('string', 'x', 'k1', KEY, fixedNonce);
     const b = await encryptValue('string', 'x', 'k1', KEY, fixedNonce);
     expect([...a]).toEqual([...b]);
+  });
+
+  test.each(['{"blobId":"abc","size":1}', ` ${blobRef}`, `\ufeff${blobRef}`])(
+    'decryption rejects a malformed or noncanonical blob_ref (%s)',
+    async (raw) => {
+      const env = await encryptValue('blob_ref', raw, 'k1', KEY, fixedNonce);
+      await expect(
+        decryptValue('blob_ref', env, provider),
+      ).rejects.toMatchObject({
+        code: 'client.decrypt_failed',
+      });
+    },
+  );
+
+  test('a resolved key with the wrong length surfaces client.decrypt_failed', async () => {
+    const env = await encryptValue('string', 'secret', 'k1', KEY, fixedNonce);
+    await expect(
+      decryptValue('string', env, () => new Uint8Array(16)),
+    ).rejects.toBeInstanceOf(DecryptError);
+    await expect(
+      decryptValue('string', env, () => new Uint8Array(16)),
+    ).rejects.toMatchObject({ code: 'client.decrypt_failed' });
   });
 
   test('wrong key surfaces client.decrypt_failed', async () => {

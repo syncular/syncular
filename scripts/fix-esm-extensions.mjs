@@ -13,6 +13,7 @@
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 
 const roots = process.argv.slice(2);
 if (roots.length === 0) {
@@ -20,17 +21,47 @@ if (roots.length === 0) {
   process.exit(1);
 }
 
-/** Matches the specifier in: from '...' , import('...') — relative only. */
-const RE = /(\bfrom\s*['"]|\bimport\s*\(\s*['"])(\.\.?\/[^'"]*?)(['"])/g;
-
 function rewrite(file) {
   const src = readFileSync(file, 'utf8');
-  const out = src.replace(RE, (m, pre, spec, post) => {
-    // leave already-extensioned specifiers alone
-    if (/\.(js|mjs|cjs|json|d\.ts|css|wasm)$/.test(spec)) return m;
-    return `${pre}${spec}.js${post}`;
-  });
-  if (out !== src) writeFileSync(file, out);
+  const syntax = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
+  const insertions = [];
+
+  function visit(node) {
+    let specifier;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = node.moduleSpecifier;
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      specifier = node.arguments[0];
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument)
+    ) {
+      specifier = node.argument.literal;
+    }
+    if (
+      specifier &&
+      (ts.isStringLiteral(specifier) ||
+        ts.isNoSubstitutionTemplateLiteral(specifier)) &&
+      (specifier.text.startsWith('./') || specifier.text.startsWith('../')) &&
+      !/\.(js|mjs|cjs|json|d\.ts|css|wasm)$/.test(specifier.text)
+    ) {
+      insertions.push(specifier.end - 1);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
+  if (insertions.length === 0) return;
+  let previous = 0;
+  let out = '';
+  for (const at of insertions) {
+    out += src.slice(previous, at) + '.js';
+    previous = at;
+  }
+  writeFileSync(file, out + src.slice(previous));
 }
 
 function walk(dir) {

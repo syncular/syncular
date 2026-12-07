@@ -1,8 +1,17 @@
-import { BLOB_COMMIT_REFS } from './blob';
+import {
+  ensureFailedOverlaySchema,
+  createLocalTable,
+  createLocalIndex,
+  addLocalColumns,
+  BLOB_COMMIT_REFS,
+  OUTBOX_IMAGES,
+  OUTBOX_TABLE,
+  OUTCOMES_TABLE,
+  RETAINED_ROWS,
+} from './local-tables';
+import type { SealedRow } from './encryption';
 import { PENDING_EVICTIONS } from './window';
 import { WINDOWS_TABLE } from './window';
-import { OUTBOX_TABLE, OUTBOX_IMAGES } from './outbox';
-import { OUTCOMES_TABLE } from './outcomes';
 import {
   getMeta,
   META_TABLE,
@@ -11,7 +20,6 @@ import {
   setMeta,
   UNITS_TABLE,
 } from './state';
-import { ensureFailedOverlaySchema, RETAINED_ROWS } from './failed-overlay';
 /**
  * Client schema IR (SPEC.md §2.4, §3.1) — the same shape the server
  * compiles and is emitted by codegen. Drives local table
@@ -556,57 +564,53 @@ export function ensureLocalSyncedSchema(
 export function ensureLocalBookkeepingSchema(db: ClientDatabase): void {
   db.transaction(() => {
     ensureFailedOverlaySchema(db);
-    const createTable = (name: string, columns: string) =>
-      db.exec(`CREATE TABLE IF NOT EXISTS ${name}(${columns})`);
-    createTable(META_TABLE, 'key TEXT PRIMARY KEY,value TEXT NOT NULL');
-    createTable(
+    createLocalTable(
+      db,
+      META_TABLE,
+      'key TEXT PRIMARY KEY,value TEXT NOT NULL',
+    );
+    createLocalTable(
+      db,
       BLOB_COMMIT_REFS,
       'commit_id TEXT NOT NULL,blob_id TEXT NOT NULL,PRIMARY KEY(commit_id,blob_id)',
     );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS ${BLOB_COMMIT_REFS}_body ON ${BLOB_COMMIT_REFS}(blob_id)`,
-    );
+    createLocalIndex(db, BLOB_COMMIT_REFS, 'body', 'blob_id');
     db.exec(
       `INSERT OR IGNORE INTO ${META_TABLE}(key,value)VALUES('localRevision','0')`,
     );
     const outboxExisted = tableExists(db, OUTBOX_TABLE);
-    createTable(
+    createLocalTable(
+      db,
       OUTBOX_TABLE,
       'seq INTEGER PRIMARY KEY AUTOINCREMENT,client_commit_id TEXT NOT NULL UNIQUE,created_at_ms INTEGER NOT NULL,operations TEXT NOT NULL',
     );
     // §7.1 send attempts: a commit queued before the marker counts as
     // attempted; new commits insert 0.
-    if (
-      !db
-        .query(`PRAGMA table_info(${OUTBOX_TABLE})`)
-        .some((column) => column.name === 'attempted')
-    )
-      db.exec(
-        `ALTER TABLE ${OUTBOX_TABLE} ADD COLUMN attempted INTEGER NOT NULL DEFAULT 1`,
-      );
+    addLocalColumns(db, OUTBOX_TABLE, ['attempted INTEGER NOT NULL DEFAULT 1']);
     // §7.1: `outboxId` names the outbox sequence. A new outbox table starts
     // a new sequence, so it replaces the id in the same transaction.
     db.exec(
       `INSERT OR ${outboxExisted ? 'IGNORE' : 'REPLACE'} INTO ${META_TABLE}(key,value)VALUES('outboxId',?)`,
       [crypto.randomUUID()],
     );
-    createTable(
+    createLocalTable(
+      db,
       OUTBOX_IMAGES,
       'client_commit_id TEXT NOT NULL,op_index INTEGER NOT NULL,existed INTEGER NOT NULL CHECK(existed IN (0,1)),sync_version INTEGER,values_json TEXT,PRIMARY KEY(client_commit_id,op_index)',
     );
-    const imageColumns = db.query(`PRAGMA table_info(${OUTBOX_IMAGES})`);
-    for (const column of ['delivery_seq INTEGER', 'tbl TEXT', 'row_id TEXT'])
-      if (!imageColumns.some((row) => row.name === column.split(' ')[0]))
-        db.exec(`ALTER TABLE ${OUTBOX_IMAGES} ADD COLUMN ${column}`);
+    const imageColumns = addLocalColumns(db, OUTBOX_IMAGES, [
+      'delivery_seq INTEGER',
+      'tbl TEXT',
+      'row_id TEXT',
+    ]);
     // Images written before the row key existed take it from their operation.
-    if (!imageColumns.some((row) => row.name === 'row_id'))
+    if (!imageColumns.has('row_id'))
       db.exec(
         `UPDATE ${OUTBOX_IMAGES} SET (tbl,row_id)=(SELECT json_extract(operations,'$['||op_index||'].table'),json_extract(operations,'$['||op_index||'].rowId') FROM ${OUTBOX_TABLE} WHERE client_commit_id=${OUTBOX_IMAGES}.client_commit_id)`,
       );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS ${OUTBOX_IMAGES}_row ON ${OUTBOX_IMAGES}(tbl,row_id)`,
-    );
-    createTable(
+    createLocalIndex(db, OUTBOX_IMAGES, 'row', 'tbl,row_id');
+    createLocalTable(
+      db,
       OUTCOMES_TABLE,
       "seq INTEGER PRIMARY KEY AUTOINCREMENT,client_commit_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN ('applied','cached','conflict','rejected')),recorded_at_ms INTEGER NOT NULL,results TEXT NOT NULL,operations TEXT,resolution TEXT NOT NULL DEFAULT 'active' CHECK(resolution IN ('active','resolved_keep_server','superseded','dismissed')),resolved_at_ms INTEGER,replacement_client_commit_id TEXT",
     );
@@ -617,10 +621,9 @@ export function ensureLocalBookkeepingSchema(db: ClientDatabase): void {
     } catch {
       // column already exists — the CREATE above included it
     }
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS ${OUTCOMES_TABLE}_resolution_seq ON ${OUTCOMES_TABLE}(resolution,seq)`,
-    );
-    createTable(
+    createLocalIndex(db, OUTCOMES_TABLE, 'resolution_seq', 'resolution,seq');
+    createLocalTable(
+      db,
       UNITS_TABLE,
       "id TEXT PRIMARY KEY,scopes TEXT NOT NULL,explicit INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'active',reason_code TEXT,cursor INTEGER DEFAULT -1,bootstrap_state TEXT,seeded TEXT NOT NULL DEFAULT '[]',echo TEXT",
     );
@@ -634,16 +637,16 @@ export function ensureLocalBookkeepingSchema(db: ClientDatabase): void {
       }
     // §4.8 window registry: base + value → the unit it holds, the
     // completeness oracle and one of a unit's references (§4.1).
-    createTable(
+    createLocalTable(
+      db,
       WINDOWS_TABLE,
       'base TEXT NOT NULL,unit TEXT NOT NULL,sub_id TEXT NOT NULL,PRIMARY KEY(base,unit)',
     );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS ${WINDOWS_TABLE}_unit ON ${WINDOWS_TABLE}(sub_id)`,
-    );
+    createLocalIndex(db, WINDOWS_TABLE, 'unit', 'sub_id');
     // §4.8 E1: per-table scopes of units that left with pinned or unevicted
     // rows. Retried when the outbox drains; cancelled when the unit re-enters.
-    createTable(
+    createLocalTable(
+      db,
       PENDING_EVICTIONS,
       'unit_id TEXT NOT NULL,tbl TEXT NOT NULL,effective_scopes TEXT NOT NULL,PRIMARY KEY(unit_id,tbl)',
     );
@@ -731,6 +734,38 @@ export function resetLocalReplica(
   schema.projections?.open(db);
   resetUnits(db, kept.units, kept.restricts);
   return [...schema.tables.keys()].filter((name) => !kept.tables.has(name));
+}
+
+function upsertSql(table: CompiledClientTable): string {
+  const names = [
+    ...table.columns.map((column) => quoteIdent(column.name)),
+    quoteIdent(SYNC_VERSION_COLUMN),
+    ...(table.hasEncryptedColumns
+      ? [quoteIdent(SEALED_KEY_COLUMN), quoteIdent(SEALED_COLUMN)]
+      : []),
+  ];
+  const placeholders = names.map(() => '?').join(', ');
+  const updates = names
+    .filter((name) => name !== quoteIdent(table.primaryKey))
+    .map((name) => `${name}=excluded.${name}`)
+    .join(', ');
+  return `INSERT INTO ${quoteIdent(table.name)}(${names.join(', ')})VALUES(${placeholders})ON CONFLICT(${quoteIdent(table.primaryKey)})DO UPDATE SET ${updates}`;
+}
+
+export function upsertLocalRow(
+  db: ClientDatabase,
+  table: CompiledClientTable,
+  values: readonly RowValue[],
+  syncVersion: number,
+  sealed?: SealedRow,
+): void {
+  db.exec(upsertSql(table), [
+    ...values.map(toSqlValue),
+    syncVersion,
+    ...(table.hasEncryptedColumns
+      ? [sealed?.keyId ?? null, sealed?.envelopes ?? null]
+      : []),
+  ]);
 }
 
 // ---------------------------------------------------------------------------

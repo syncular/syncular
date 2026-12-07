@@ -24,14 +24,16 @@ class SyqlQueryInputException implements Exception {
 bool? _queryRowBool(Object? value) {
   if (value is bool) return value;
   if (value is num) return value != 0;
-  return null;
+  if (value == null) return null;
+  throw FormatException('Invalid query boolean');
 }
 
 /// Decode the core's {'\$bytes': '<hex>'} marshaling (bytes as hex).
 List<int>? _queryRowBytes(Object? value) {
-  if (value is! Map) return null;
+  if (value == null) return null;
+  if (value is! Map) throw FormatException('Invalid query bytes');
   final hex = value[r'$bytes'];
-  if (hex is! String || hex.length % 2 != 0) return null;
+  if (hex is! String || hex.length % 2 != 0) throw FormatException('Invalid query bytes');
   return [
     for (var i = 0; i < hex.length; i += 2)
       int.parse(hex.substring(i, i + 2), radix: 16),
@@ -53,11 +55,11 @@ class ClinicPatientsRow {
 
   const ClinicPatientsRow({required this.id, this.givenNames, required this.ward, this.sealedKey});
 
-  static ClinicPatientsRow? fromRow(Map<String, Object?> row) {
+  static ClinicPatientsRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in clinicPatients');
     final ward = row['ward'] as String?;
-    if (ward == null) return null;
+    if (ward == null) throw FormatException('Invalid or missing column ward in clinicPatients');
     return ClinicPatientsRow(id: id, givenNames: row['givenNames'] as String?, ward: ward, sealedKey: row['sealedKey'] as String?);
   }
 }
@@ -70,9 +72,9 @@ class PatientDisplayRow {
 
   const PatientDisplayRow({required this.patientId, this.displayName, this.displayOrder});
 
-  static PatientDisplayRow? fromRow(Map<String, Object?> row) {
+  static PatientDisplayRow fromRow(Map<String, Object?> row) {
     final patientId = row['patientId'] as String?;
-    if (patientId == null) return null;
+    if (patientId == null) throw FormatException('Invalid or missing column patientId in patientDisplay');
     return PatientDisplayRow(patientId: patientId, displayName: row['displayName'] as String?, displayOrder: (row['displayOrder'] as num?)?.toInt());
   }
 }
@@ -84,9 +86,9 @@ class ReadablePatientsRow {
 
   const ReadablePatientsRow({required this.id, this.givenNames});
 
-  static ReadablePatientsRow? fromRow(Map<String, Object?> row) {
+  static ReadablePatientsRow fromRow(Map<String, Object?> row) {
     final id = row['id'] as String?;
-    if (id == null) return null;
+    if (id == null) throw FormatException('Invalid or missing column id in readablePatients');
     return ReadablePatientsRow(id: id, givenNames: row['givenNames'] as String?);
   }
 }
@@ -99,7 +101,7 @@ const String _clinicPatientsSql = 'SELECT p.id, p.given_names AS "givenNames", p
 /// Run the clinicPatients named query (SELECT-only).
 List<ClinicPatientsRow> syncularClinicPatientsQuery(SyncularClient client, {required String clinicId}) {
   final params = <Object?>[clinicId];
-  return client.query(_clinicPatientsSql, params: params).map(ClinicPatientsRow.fromRow).whereType<ClinicPatientsRow>().toList();
+  return client.query(_clinicPatientsSql, params: params).map(ClinicPatientsRow.fromRow).toList();
 }
 
 /// Tables the patientDisplay query reads (exact invalidation set).
@@ -115,7 +117,7 @@ List<PatientDisplayRow> syncularPatientDisplayQuery(SyncularClient client, {requ
     case 0: sql = 'select __syql_fts_1.__syql_fts_source_1 AS "patientId", display_name AS "displayName", display_order AS "displayOrder" from patient_display JOIN (SELECT id AS __syql_fts_rowid_1, source_id AS __syql_fts_source_1 FROM _syncular_fts_patient_display) AS __syql_fts_1 ON __syql_fts_1.__syql_fts_rowid_1 = patient_display.rowid where patient_display match ? order by __syql_fts_1.__syql_fts_source_1'; params = <Object?>[term]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(PatientDisplayRow.fromRow).whereType<PatientDisplayRow>().toList();
+  return client.query(sql, params: params).map(PatientDisplayRow.fromRow).toList();
 }
 
 /// Tables the readablePatients query reads (exact invalidation set).
@@ -131,5 +133,5 @@ List<ReadablePatientsRow> syncularReadablePatientsQuery(SyncularClient client, {
     case 0: sql = 'select patients.id, patients.given_names AS "givenNames" from patients where patients.clinic_id = ? and patients._sync_sealed_key is null order by patients.id'; params = <Object?>[clinicId]; break;
     default: throw StateError('invalid generated SYQL statement index');
   }
-  return client.query(sql, params: params).map(ReadablePatientsRow.fromRow).whereType<ReadablePatientsRow>().toList();
+  return client.query(sql, params: params).map(ReadablePatientsRow.fromRow).toList();
 }

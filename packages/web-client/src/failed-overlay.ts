@@ -1,7 +1,9 @@
-import { hasUniqueIndex } from './schema';
-import { OUTCOMES_TABLE } from './outcomes';
-import { OUTBOX_IMAGES, OUTBOX_TABLE } from './outbox';
-export const RETAINED_ROWS = '_syncular_failed_rows';
+import {
+  RETAINED_ROWS,
+  OUTCOMES_TABLE,
+  OUTBOX_IMAGES,
+  OUTBOX_TABLE,
+} from './local-tables';
 import { localStateCorrupt } from './errors';
 import type { ClientDatabase } from './database';
 import type {
@@ -12,12 +14,14 @@ import type {
 import {
   mapRowValues,
   fromSqlValue,
+  hasUniqueIndex,
   jsonToRowValue,
   pkSqlValue,
   quoteIdent,
   rowValueToJson,
   SYNC_VERSION_COLUMN,
   toSqlValue,
+  upsertLocalRow,
 } from './schema';
 import type { RowValue } from '@syncular/core';
 import type { SealedRow } from './encryption';
@@ -27,27 +31,22 @@ import {
   type OutboxCommit,
   type OutboxOperation,
 } from './outbox';
-import { deleteLocalRow, upsertLocalRow } from './apply';
+
+export function deleteLocalRow(
+  db: ClientDatabase,
+  table: CompiledClientTable,
+  rowId: string,
+  serverWrite = true,
+): void {
+  db.exec(
+    `DELETE FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(table.primaryKey)}=?`,
+    [pkSqlValue(table, rowId)],
+  );
+  if (serverWrite) retainedBaseWrite(db, table, new Map([[rowId, undefined]]));
+}
 
 /** Protected failure state. The server base advances independently of intent. */
 const SET_UNIQUE_CONFLICTS = `UPDATE ${RETAINED_ROWS} SET unique_conflicts=? WHERE rowid=?`;
-
-export function ensureFailedOverlaySchema(db: ClientDatabase): void {
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS ${RETAINED_ROWS}(commit_id TEXT NOT NULL,idx INTEGER NOT NULL,tbl TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,op TEXT NOT NULL,intent TEXT,base TEXT,version INTEGER,unique_conflicts TEXT,commit_seq INTEGER,sealed TEXT,PRIMARY KEY(commit_id,idx))`,
-  );
-  const columns = db.query(`PRAGMA table_info(${RETAINED_ROWS})`);
-  for (const column of [
-    'unique_conflicts TEXT',
-    'commit_seq INTEGER',
-    'sealed TEXT',
-  ])
-    if (!columns.some((row) => row.name === column.split(' ')[0]))
-      db.exec(`ALTER TABLE ${RETAINED_ROWS} ADD COLUMN ${column}`);
-  db.exec(
-    `CREATE INDEX IF NOT EXISTS ${RETAINED_ROWS}_row ON ${RETAINED_ROWS}(tbl,id)`,
-  );
-}
 
 /**
  * Server writes, after they are stored: each `written` row replaces the base
@@ -371,3 +370,5 @@ export function dropFailedRows(
   }
   return dropped;
 }
+
+export { ensureFailedOverlaySchema, RETAINED_ROWS } from './local-tables';
