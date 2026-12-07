@@ -45,12 +45,12 @@ import { prepareReadOnly } from './query-guard';
 interface Oo1Database {
   /** Native db handle, used by `sqlite3_deserialize` (§5.3 image import). */
   readonly pointer?: number;
-  exec(options: {
-    sql: string;
-    bind?: readonly unknown[];
-    rowMode: 'object';
-    resultRows: unknown[];
-  }): unknown;
+  exec(
+    options: { sql: string } & (
+      | { rowMode: 'object'; resultRows: SqlRow[] }
+      | { rowMode: 'stmt'; callback: () => void }
+    ),
+  ): unknown;
   prepare(sql: string): Oo1Statement;
   close(): void;
 }
@@ -66,7 +66,7 @@ interface Oo1Statement {
   reset(clearBindings: boolean): unknown;
 }
 
-/** Compiled statements one database keeps; a full cache is finalized and cleared. */
+/** Compiled statements one database keeps before evicting the oldest. */
 const STATEMENT_CACHE_LIMIT = 128;
 
 interface SahPoolUtil {
@@ -133,13 +133,6 @@ interface Sqlite3Static {
   }): Promise<SahPoolUtil>;
 }
 
-function coerceParams(params: readonly SqlValue[]): unknown[] {
-  return params.map((value) => {
-    if (typeof value === 'boolean') return value ? 1 : 0;
-    return value;
-  });
-}
-
 /**
  * Set when another worker took the pool's storage lock. Shared by a database
  * and its siblings: every one of them refuses statements from then on.
@@ -192,7 +185,13 @@ class WasmClientDatabase implements ClientDatabase {
   }
 
   exec(sql: string, params: readonly SqlValue[] = []): void {
-    this.query(sql, params);
+    this.#run(sql, params);
+  }
+
+  query(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
+    const rows: SqlRow[] = [];
+    this.#run(sql, params, rows);
+    return rows;
   }
 
   /**
@@ -206,32 +205,36 @@ class WasmClientDatabase implements ClientDatabase {
    * slot is cleared first, so an earlier call's exception never names a later
    * failure.
    */
-  query(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
+  #run(sql: string, params: readonly SqlValue[], rows?: SqlRow[]): void {
     this.#assertOwned();
     sahErrorName = undefined;
     try {
       if (params.length === 0) {
-        const resultRows: unknown[] = [];
-        this.#db.exec({ sql, rowMode: 'object', resultRows });
-        return resultRows as SqlRow[];
+        // A callback makes oo1 drain the first result set and surface late errors.
+        this.#db.exec(
+          rows
+            ? { sql, rowMode: 'object', resultRows: rows }
+            : { sql, rowMode: 'stmt', callback: () => {} },
+        );
+        return;
       }
       let statement = this.#statements.get(sql);
       if (statement === undefined) {
         statement = this.#db.prepare(sql);
         if (this.#statements.size === STATEMENT_CACHE_LIMIT) {
-          this.#statements.forEach((evicted) => evicted.finalize());
-          this.#statements.clear();
+          const oldest = this.#statements.keys().next().value!;
+          this.#statements.get(oldest)!.finalize();
+          this.#statements.delete(oldest);
         }
         this.#statements.set(sql, statement);
       }
-      const rows: SqlRow[] = [];
       try {
-        statement.bind(coerceParams(params));
-        while (statement.step()) rows.push(statement.get({}) as SqlRow);
+        // sqlite-wasm binds booleans as 0 and 1 itself.
+        statement.bind(params);
+        while (statement.step()) rows?.push(statement.get({}) as SqlRow);
       } finally {
         statement.reset(true);
       }
-      return rows;
     } catch (error) {
       if (sahErrorName !== undefined && error instanceof Error)
         Object.assign(error, { vfsErrorName: sahErrorName });

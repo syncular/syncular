@@ -30,6 +30,7 @@ import {
   dropFailedRows,
   failedOverlayCommits,
   retainFailedRows,
+  overlayKey,
   restoreFailedBases,
   type OverlayScope,
   uniqueConflicts,
@@ -396,7 +397,7 @@ const UNIT_RESTART = {
 
 /** An overlay row key (`JSON [table,rowId]`). */
 const rowKey = (operation: OutboxOperation) =>
-  JSON.stringify([operation.table, operation.rowId]);
+  overlayKey(operation.table, operation.rowId);
 
 const unproven = (
   reason: Extract<CurrentBaseProof, { proven: false }>['reason'],
@@ -2376,9 +2377,9 @@ export class SyncClient {
                 const table = this.#schema.tables.get(String(row.tbl));
                 return [
                   ...(table !== undefined && hasUniqueIndex(table)
-                    ? [JSON.stringify([row.tbl])]
+                    ? [overlayKey(row.tbl)]
                     : []),
-                  JSON.stringify([row.tbl, row.id]),
+                  overlayKey(row.tbl, row.id),
                 ];
               }),
           ),
@@ -5773,11 +5774,13 @@ export class SyncClient {
       (fn) =>
         this.#applyBatch((batch) => {
           // Record before + after scope keys while the transaction is open.
+          const tables = new Set<string>();
           for (const change of frame.changes) {
             const tableName = frame.tables[change.tableIndex];
             if (tableName === undefined) continue;
             const table = this.#schema.tables.get(tableName);
             if (table === undefined) continue;
+            tables.add(tableName);
             let precise = this.#recordStoredRowScopes(
               batch,
               table,
@@ -5791,16 +5794,8 @@ export class SyncClient {
           }
           const result = fn();
           this.#replayOutbox(result, false);
-          for (const table of new Set(
-            frame.changes.map((change) => frame.tables[change.tableIndex]),
-          )) {
-            if (table !== undefined)
-              batch.appliedCommit({
-                table,
-                commitSeq: frame.commitSeq,
-                source,
-              });
-          }
+          for (const table of tables)
+            batch.appliedCommit({ table, commitSeq: frame.commitSeq, source });
           return result;
         }),
     );
@@ -6171,7 +6166,7 @@ export class SyncClient {
           );
         if (covered.length === 0) continue;
         const scope = covered.map((row) =>
-          JSON.stringify([table.name, String(row.id)]),
+          overlayKey(table.name, String(row.id)),
         );
         restoreFailedBases(db, this.#schema, scope);
         for (const row of covered)
@@ -6196,7 +6191,7 @@ export class SyncClient {
   ): boolean {
     try {
       const scope = [
-        JSON.stringify([table.name]),
+        overlayKey(table.name),
         ...this.#dropRetainedRows(
           batch,
           (name, values) =>
@@ -6664,7 +6659,7 @@ export class SyncClient {
             (op) =>
               scope === undefined ||
               scope.includes(rowKey(op)) ||
-              scope.includes(JSON.stringify([op.table])),
+              scope.includes(overlayKey(op.table)),
           ),
           batch,
           true,

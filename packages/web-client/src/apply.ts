@@ -8,6 +8,7 @@ import {
 } from './outbox';
 import {
   deleteLocalRow,
+  overlayKey,
   type OverlayScope,
   RETAINED_ROWS,
   retainedBaseWrite,
@@ -44,6 +45,7 @@ import {
   SEALED_KEY_COLUMN,
   SYNC_VERSION_COLUMN,
   toSqlValue,
+  upsertClause,
   upsertLocalRow,
 } from './schema';
 
@@ -68,27 +70,34 @@ function lands(
   table: CompiledClientTable,
   rowId: string,
   version: number,
-  kept: Set<string>,
+  kept: Set<string> | undefined,
   skipped: Set<string>,
 ): boolean {
-  const key = JSON.stringify([table.name, rowId]);
   const local = db.query(
     `SELECT ${quoteIdent(SYNC_VERSION_COLUMN)} AS v,EXISTS(SELECT 1 FROM ${RETAINED_ROWS} WHERE tbl=? AND id=?) AS retained FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(table.primaryKey)}=?`,
     [table.name, rowId, pkSqlValue(table, rowId)],
   )[0];
   const land = local === undefined || Number(local.v) < version;
-  if (land || local.retained) kept.add(key);
-  else skipped.add(key);
+  if (kept !== undefined)
+    (land || local.retained ? kept : skipped).add(
+      overlayKey(table.name, rowId),
+    );
   return land;
+}
+
+function uniqueScope(table: CompiledClientTable): string[] {
+  return hasUniqueIndex(table) ? [overlayKey(table.name)] : [];
 }
 
 /** The scope a guarded write leaves for the overlay replay. */
 function rebaseScope(
   scope: OverlayScope,
-  kept: Set<string>,
+  kept: Set<string> | undefined,
   skipped: Set<string>,
 ): OverlayScope {
-  return scope.filter((key) => kept.has(key) || !skipped.has(key));
+  return kept && skipped.size
+    ? scope.filter((key) => kept.has(key) || !skipped.has(key))
+    : scope;
 }
 
 /**
@@ -111,14 +120,11 @@ export async function applyCommitFrame(
   encryption?: Keyring,
   transaction: (fn: () => OverlayScope) => unknown = (fn) => db.transaction(fn),
 ): Promise<void> {
-  type Resolved =
-    | { op: 'delete'; table: CompiledClientTable }
-    | {
-        op: 'upsert';
-        table: CompiledClientTable;
-        values: readonly RowValue[];
-        sealed?: SealedRow | undefined;
-      };
+  type Resolved = {
+    table: CompiledClientTable;
+    values?: readonly RowValue[];
+    sealed?: SealedRow | undefined;
+  };
   const resolved: Resolved[] = [];
   for (const change of frame.changes) {
     const tableName = frame.tables[change.tableIndex];
@@ -135,7 +141,7 @@ export async function applyCommitFrame(
       );
     }
     if (change.op === 'delete') {
-      resolved.push({ op: 'delete', table });
+      resolved.push({ table });
       continue;
     }
     if (change.row === undefined) {
@@ -144,67 +150,66 @@ export async function applyCommitFrame(
     const values = decodeRow(table.columns, change.row);
     if (table.hasEncryptedColumns) {
       resolved.push({
-        op: 'upsert',
         table,
         ...(await decryptOrSealRowValues(encryption, table, values)),
       });
-    } else resolved.push({ op: 'upsert', table, values });
+    } else resolved.push({ table, values });
   }
   transaction(() => {
+    if (!resolved.length) return [];
+    // SQLite resolves min(rowid) from the first entry of each journal.
+    const replay = db.query(
+      `SELECT COALESCE((SELECT min(rowid) FROM ${OUTBOX_IMAGES}),(SELECT min(rowid) FROM ${RETAINED_ROWS})) IS NOT NULL AS replay`,
+    )[0]!.replay;
     // Exact keys name the rows this frame rebases; unique-key peers widen the
     // replay to the table.
-    const scope = resolved.flatMap((change, index) => [
-      ...(hasUniqueIndex(change.table)
-        ? [JSON.stringify([change.table.name])]
-        : []),
-      JSON.stringify([change.table.name, frame.changes[index]!.rowId]),
-    ]);
-    restoreFailedBases(db, schema, scope);
-    const kept = new Set<string>();
+    const scope = replay
+      ? resolved.flatMap((change, index) => [
+          ...uniqueScope(change.table),
+          overlayKey(change.table.name, frame.changes[index]!.rowId),
+        ])
+      : [];
+    if (scope.length) restoreFailedBases(db, schema, scope);
+    const kept = scope.length ? new Set<string>() : undefined;
     const skipped = new Set<string>();
-    for (const [index, change] of resolved.entries()) {
+    for (const [index, { table, values, sealed }] of resolved.entries()) {
       const { rowId, rowVersion } = frame.changes[index]!;
-      const land = lands(db, change.table, rowId, rowVersion, kept, skipped);
-      db.exec(
-        `UPDATE ${OUTBOX_IMAGES} SET delivery_seq=MAX(COALESCE(delivery_seq,0),?) WHERE tbl=? AND row_id=?`,
-        [frame.commitSeq, change.table.name, rowId],
-      );
-      // §7.1 chained base: this change names the version an acknowledged own
-      // commit wrote; pending upserts chained on it move to that version.
-      for (const { op } of db.query(
-        `SELECT op FROM ${RETAINED_ROWS} WHERE tbl=? AND id=? AND commit_seq=?`,
-        [change.table.name, rowId, frame.commitSeq],
-      )) {
-        const earlier: OutboxOperation = JSON.parse(op as string);
-        for (const commit of listOutbox(db, scope))
-          db.exec(`UPDATE ${OUTBOX_TABLE} SET operations=? WHERE seq=?`, [
-            JSON.stringify(
-              commit.operations.map((operation) =>
-                chainsOn(earlier, operation)
-                  ? { ...operation, baseVersion: rowVersion }
-                  : operation,
-              ),
-            ),
-            commit.seq,
-          ]);
-      }
-      dropRetainedThrough(db, change.table.name, rowId, frame.commitSeq);
-      if (!land) continue;
-      if (change.op === 'delete') deleteLocalRow(db, change.table, rowId);
-      else {
-        upsertLocalRow(
-          db,
-          change.table,
-          change.values,
-          rowVersion,
-          change.sealed,
+      const land = lands(db, table, rowId, rowVersion, kept, skipped);
+      if (replay) {
+        db.exec(
+          `UPDATE ${OUTBOX_IMAGES} SET delivery_seq=MAX(COALESCE(delivery_seq,0),?) WHERE tbl=? AND row_id=?`,
+          [frame.commitSeq, table.name, rowId],
         );
+        // §7.1 chained base: this change names the version an acknowledged own
+        // commit wrote; pending upserts chained on it move to that version.
+        for (const { op } of db.query(
+          `SELECT op FROM ${RETAINED_ROWS} WHERE tbl=? AND id=? AND commit_seq=?`,
+          [table.name, rowId, frame.commitSeq],
+        )) {
+          const earlier: OutboxOperation = JSON.parse(op as string);
+          for (const commit of listOutbox(db, scope))
+            db.exec(`UPDATE ${OUTBOX_TABLE} SET operations=? WHERE seq=?`, [
+              JSON.stringify(
+                commit.operations.map((operation) =>
+                  chainsOn(earlier, operation)
+                    ? { ...operation, baseVersion: rowVersion }
+                    : operation,
+                ),
+              ),
+              commit.seq,
+            ]);
+        }
+        dropRetainedThrough(db, table.name, rowId, frame.commitSeq);
+      }
+      if (!land) continue;
+      if (values) upsertLocalRow(db, table, values, rowVersion, sealed);
+      else deleteLocalRow(db, table, rowId, false);
+      if (replay)
         retainedBaseWrite(
           db,
-          change.table,
-          new Map([[rowId, [change.values, rowVersion, change.sealed]]]),
+          table,
+          new Map([[rowId, values && [values, rowVersion, sealed]]]),
         );
-      }
     }
     return rebaseScope(scope, kept, skipped);
   });
@@ -392,7 +397,7 @@ function bootstrapScope(
         ),
       ),
   );
-  return rows.map((row) => JSON.stringify([table.name, String(row.id)]));
+  return rows.map((row) => overlayKey(table.name, String(row.id)));
 }
 
 export function deleteScopedRows(
@@ -603,10 +608,7 @@ export async function applySqliteSegment(
     const insertNames = [...names, version];
     const primaryKey = quoteIdent(table.primaryKey);
     const target = quoteIdent(table.name);
-    const updates = insertNames
-      .filter((name) => name !== primaryKey)
-      .map((name) => `${name}=excluded.${name}`)
-      .join(', ');
+    const conflict = upsertClause(insertNames, primaryKey);
     // A statement copies the `rows` rows after `from`; NULL keys cannot
     // hide between statements.
     const range = (from: SqlValue | undefined, rows: number) => {
@@ -657,12 +659,12 @@ export async function applySqliteSegment(
         const scope = !replay
           ? []
           : [
-              ...(hasUniqueIndex(table) ? [JSON.stringify([table.name])] : []),
+              ...uniqueScope(table),
               ...(clear
                 ? bootstrapScope(db, table, options.effective, options.owners())
                 : []),
               ...rows.map((row) =>
-                JSON.stringify([table.name, String(row[table.primaryKey])]),
+                overlayKey(table.name, String(row[table.primaryKey])),
               ),
             ];
         restoreFailedBases(db, schema, scope);
@@ -700,7 +702,7 @@ export async function applySqliteSegment(
         const copy = () => {
           for (;;) {
             db.exec(
-              `INSERT INTO ${target}(${insertNames.join(', ')})SELECT ${names.join(', ')}, "_syncular_version" FROM ${source} AS image WHERE ${where}${plain ? '' : ` AND NOT EXISTS(SELECT 1 FROM ${target} AS held WHERE held.${primaryKey}=image.${primaryKey} AND held.${version}>=image._syncular_version) ON CONFLICT(${primaryKey})DO UPDATE SET ${updates}`}`,
+              `INSERT INTO ${target}(${insertNames.join(', ')})SELECT ${names.join(', ')}, "_syncular_version" FROM ${source} AS image WHERE ${where}${plain ? '' : ` AND NOT EXISTS(SELECT 1 FROM ${target} AS held WHERE held.${primaryKey}=image.${primaryKey} AND held.${version}>=image._syncular_version) ${conflict}`}`,
               params,
             );
             const copied = Number(
@@ -856,24 +858,27 @@ export function* applyRowsSegment(
     yield rows.length;
     if (options.isCurrent?.() === false) break;
     (options.transaction ?? ((fn) => db.transaction(fn)))(() => {
-      const scope: OverlayScope = [
-        ...(hasUniqueIndex(table) ? [JSON.stringify([table.name])] : []),
-        // The clear's rows matter only to a replay (§7.8), as in an image chunk.
-        ...(clearThisBlock && holdsIntent(db, table)
-          ? bootstrapScope(db, table, options.effective, options.owners())
-          : []),
-        ...rows.map((row) =>
-          JSON.stringify([
-            table.name,
-            String(row.values[table.primaryKeyIndex]),
-          ]),
-        ),
-      ];
-      restoreFailedBases(db, schema, scope);
+      const intent = holdsIntent(db, table);
+      // A progress listener can record intent before the block finishes.
+      const replay =
+        intent ||
+        (options.onProgress && (applied % 1024) + rows.length >= 1024);
+      const scope = replay
+        ? [
+            ...uniqueScope(table),
+            ...(clearThisBlock && intent
+              ? bootstrapScope(db, table, options.effective, options.owners())
+              : []),
+            ...rows.map((row) =>
+              overlayKey(table.name, String(row.values[table.primaryKeyIndex])),
+            ),
+          ]
+        : [];
+      if (scope.length) restoreFailedBases(db, schema, scope);
       if (clearThisBlock) {
         deleteScopedRows(db, table, options.effective, options.owners());
       }
-      const kept = new Set<string>();
+      const kept = replay ? new Set<string>() : undefined;
       const skipped = new Set<string>();
       const written = new Map<
         string,
@@ -883,7 +888,8 @@ export function* applyRowsSegment(
         const rowId = String(row.values[table.primaryKeyIndex]);
         if (lands(db, table, rowId, row.serverVersion, kept, skipped)) {
           upsertLocalRow(db, table, row.values, row.serverVersion, row.sealed);
-          written.set(rowId, [row.values, row.serverVersion, row.sealed]);
+          if (replay)
+            written.set(rowId, [row.values, row.serverVersion, row.sealed]);
         }
         applied += 1;
         if (applied % 1024 === 0) options.onProgress?.(applied);

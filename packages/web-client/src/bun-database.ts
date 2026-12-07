@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import {
   assertImageAlias,
   type ClientDatabase,
+  coerceParams,
   runTransaction,
   type SiblingDatabase,
   type SqlRow,
@@ -21,15 +22,6 @@ declare module 'bun:sqlite' {
   interface Database {
     clearQueryCache(): void;
   }
-}
-
-type BunParam = string | number | bigint | Uint8Array | null;
-
-function coerceParams(params: readonly SqlValue[]): BunParam[] {
-  return params.map((value): BunParam => {
-    if (typeof value === 'boolean') return value ? 1 : 0;
-    return value;
-  });
 }
 
 export class BunClientDatabase implements ClientDatabase {

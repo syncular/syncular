@@ -9,6 +9,19 @@ import { classifySqliteFailure } from './errors';
  */
 export type SqlValue = string | number | bigint | boolean | Uint8Array | null;
 
+/** Bind booleans as integers on the native JavaScript SQLite adapters. */
+export function coerceParams(
+  params: readonly SqlValue[],
+): readonly Exclude<SqlValue, boolean>[] {
+  for (let i = 0; i < params.length; i++) {
+    if (typeof params[i] === 'boolean')
+      return params.map((value) =>
+        typeof value === 'boolean' ? Number(value) : value,
+      );
+  }
+  return params as readonly Exclude<SqlValue, boolean>[];
+}
+
 export type SqlRow = Record<string, SqlValue>;
 
 /**

@@ -166,7 +166,7 @@ for (const inline of [true, false])
     }
   });
 
-test('a pull on a unique table with no pending row adds no statement', async () => {
+test('a pull on a unique table with no local intent skips replay statements', async () => {
   const server = makeServer(SCHEMA);
   server.allowed['actor-1'] = { room_id: ['room'] };
   let statements = 0;
@@ -189,16 +189,12 @@ test('a pull on a unique table with no pending row adds no statement', async () 
     statements = 0;
     await a.client.syncUntilIdle();
     expect(a.client.query('SELECT id FROM slots')).toEqual([{ id: 'theirs' }]);
-    // The 0.103.0 count for this pull: the pending-row restore shares the
-    // retained-row statement.
-    expect(statements).toBe(STATEMENTS_0103);
+    expect(statements).toBeLessThanOrEqual(52);
   } finally {
     await a.client.close();
     await b.client.close();
   }
 });
-
-const STATEMENTS_0103 = 59;
 
 for (const path of ['rows', 'image'] as const)
   test(`a later ${path} page accepts a unique-key winner over a pending insert the first page re-admitted (§7.2)`, async () => {

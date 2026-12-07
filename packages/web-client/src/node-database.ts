@@ -2,13 +2,14 @@
  * `ClientDatabase` on Node's built-in `node:sqlite`. Semantics mirror the Bun
  * adapter: synchronous queries, nested transactions, and SQLite image attach.
  */
-import { DatabaseSync, type SQLInputValue, StatementSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertImageAlias,
   type ClientDatabase,
+  coerceParams,
   runTransaction,
   type SiblingDatabase,
   type SqlRow,
@@ -16,13 +17,6 @@ import {
 } from './database';
 import { ClientSyncError, STORAGE_UNAVAILABLE_CODE } from './errors';
 import { prepareReadOnly, runReadOnly } from './query-guard';
-
-function coerceParams(params: readonly SqlValue[]): SQLInputValue[] {
-  return params.map((value): SQLInputValue => {
-    if (typeof value === 'boolean') return value ? 1 : 0;
-    return value;
-  });
-}
 
 function normalizeRow(row: Record<string, unknown>): SqlRow {
   const out: SqlRow = {};

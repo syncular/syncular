@@ -1,7 +1,17 @@
 import { expect, test } from 'bun:test';
 import { BunClientDatabase } from '../src/bun-database';
-import { runTransaction } from '../src/database';
+import { coerceParams, runTransaction } from '../src/database';
 import { classifySqliteFailure, ClientSyncError } from '../src/errors';
+
+test('parameter coercion copies only vectors containing booleans', () => {
+  const empty = [] as const;
+  const plain = [1, 'text', 2n, new Uint8Array([3]), null] as const;
+  const mixed = [1, false, 'text', true] as const;
+  expect(coerceParams(empty)).toBe(empty);
+  expect(coerceParams(plain)).toBe(plain);
+  expect(coerceParams(mixed)).toEqual([1, 0, 'text', 1]);
+  expect(mixed).toEqual([1, false, 'text', true]);
+});
 
 test('SQLITE_BUSY and SQLITE_LOCKED primary and extended codes classify as retryable busy', () => {
   for (const errno of [5, 5 | (1 << 8), 6, 6 | (1 << 8)]) {
