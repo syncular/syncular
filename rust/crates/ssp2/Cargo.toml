@@ -13,6 +13,7 @@ repository = "https://github.com/syncular/syncular"
 name = "ssp2"
 
 [dependencies]
+serde_core = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # §4.1 unit ids and the registration and echo digests.
 sha2 = "0.11"

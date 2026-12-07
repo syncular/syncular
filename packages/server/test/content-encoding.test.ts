@@ -125,6 +125,20 @@ test('identity bodies count against the same cap', async () => {
   ).toEqual(body);
 });
 
+test('a single identity chunk keeps its byte view', async () => {
+  const chunk = Uint8Array.of(0, 7, 8, 0).subarray(1, 3);
+  const request = new Request('https://probe.example/sync', {
+    method: 'POST',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    }),
+  });
+  expect(await decodeRequestBody(request, 2)).toBe(chunk);
+});
+
 test('a gzip body that does not inflate is an invalid request', async () => {
   const error = await decodeFailure(
     syncRequest(new Uint8Array([1, 2, 3, 4]), 'gzip'),

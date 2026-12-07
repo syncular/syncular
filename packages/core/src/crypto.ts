@@ -255,14 +255,13 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   let keyIdBytes: Uint8Array;
   let nonce: Uint8Array;
   try {
-    keyIdBytes = reader.raw(keyIdLen);
+    keyIdBytes = reader.view(keyIdLen);
     nonce = reader.raw(NONCE_LENGTH);
   } catch {
     throw new DecryptError('encrypted value: envelope truncated');
   }
   // The remaining bytes are ciphertext+tag; must be at least the 16-byte tag.
-  const ciphertext = bytes.subarray(2 + keyIdLen + NONCE_LENGTH);
-  if (ciphertext.length < 16) {
+  if (reader.remaining < 16) {
     throw new DecryptError('encrypted value: ciphertext shorter than GCM tag');
   }
   let keyId: string;
@@ -271,7 +270,7 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   } catch {
     throw new DecryptError('encrypted value: keyId is not valid UTF-8');
   }
-  return { keyId, nonce, ciphertext: ciphertext.slice() };
+  return { keyId, nonce, ciphertext: reader.raw(reader.remaining) };
 }
 
 // ---------------------------------------------------------------------------

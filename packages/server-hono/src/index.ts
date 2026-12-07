@@ -153,7 +153,15 @@ export function createSyncularHono(options: SyncularHonoOptions): Hono {
         : {}),
     }).headers;
     varyOnAcceptEncoding(out);
-    return new Response(encoded.bytes.slice().buffer as ArrayBuffer, {
+    const body = encoded.bytes;
+    const buffer = body.buffer;
+    const responseBody =
+      buffer instanceof ArrayBuffer &&
+      body.byteOffset === 0 &&
+      body.byteLength === buffer.byteLength
+        ? buffer
+        : new Uint8Array(body).buffer;
+    return new Response(responseBody, {
       status: 200,
       headers: out,
       ...ALREADY_ENCODED,

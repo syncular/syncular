@@ -9,7 +9,7 @@ import { rollbackAfterError } from './storage-errors';
  * served bytes, and cross-client dedup comes from the segment store's
  * metadata lookup (`SegmentStore.find`), not from hash convergence.
  */
-import { decodeRow, type RowColumn, type RowValue } from '@syncular/core';
+import { decodeRow, type RowColumn } from '@syncular/core';
 import type { CompiledTable } from './schema';
 import type { SqliteDatabase } from './sqlite-driver';
 import type { StoredRow } from './storage';
@@ -45,12 +45,6 @@ function sqlType(column: RowColumn): string {
     default:
       throw new Error(`unsupported column type: ${String(column.type)}`);
   }
-}
-
-/** §5.3 cell encodings: boolean as 0/1, everything else its natural type. */
-function toSql(value: RowValue): string | number | bigint | Uint8Array | null {
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  return value;
 }
 
 export interface SqliteImageInput {
@@ -140,7 +134,13 @@ export async function writeSqliteImage(
           if (size + growth > input.maxBytes) break fill;
         }
         const values = decodeRow(table.columns, row.payload);
-        insert.run(...values.map(toSql), row.serverVersion);
+        // The image stores booleans as INTEGER cells.
+        for (let i = 0; i < values.length; i++) {
+          const value = values[i];
+          if (typeof value === 'boolean') values[i] = value ? 1 : 0;
+        }
+        values.push(row.serverVersion);
+        insert.run(...values);
         size += growth;
         rowCount += 1;
       }

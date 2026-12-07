@@ -219,6 +219,7 @@ export async function decodeRequestBody(
     }
     chunks.push(step.value);
   }
+  if (chunks.length === 1) return chunks[0]!;
   const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {

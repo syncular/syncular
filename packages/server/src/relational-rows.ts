@@ -546,26 +546,27 @@ export function upsertValues(
   partition: string,
   row: StoredRow,
   dialect: RelationalDialect,
+  scopesJson = JSON.stringify(row.scopes),
 ): RowValue[] {
   // A non-materialized table skips the decode entirely — the upsert is a
   // six-column meta write (the old blob-store cost).
-  const projection = table.materialize
-    ? decodeRow(table.columns, row.payload)
-    : undefined;
-  return [
-    partition,
-    row.rowId,
-    ...(projection !== undefined
-      ? table.columns.map((column, index) =>
-          toSqlValue(column, projection[index] ?? null, dialect),
-        )
-      : []),
+  const values: RowValue[] = [partition, row.rowId];
+  if (table.materialize) {
+    const projection = decodeRow(table.columns, row.payload);
+    for (const [index, column] of table.columns.entries()) {
+      values.push(toSqlValue(column, projection[index] ?? null, dialect));
+    }
+  }
+  values.push(
     row.serverVersion,
-    JSON.stringify(row.scopes),
+    scopesJson,
     row.payload,
     row.columnVersions ?? null,
-  ];
+  );
+  return values;
 }
+
+const sqliteUpserts = new WeakMap<CompiledTable, string>();
 
 /**
  * Upsert statement text (bind with `upsertValues`). PostgreSQL takes `rows`
@@ -580,6 +581,10 @@ export function upsertSql(
   rows = 1,
   offset = 0,
 ): string {
+  if (dialect === 'sqlite') {
+    const cached = sqliteUpserts.get(table);
+    if (cached !== undefined) return cached;
+  }
   const names = tableColumnNames(table);
   const quoted = names.map((name) => quoteIdent(name)).join(', ');
   const values =
@@ -594,8 +599,10 @@ export function upsertSql(
     .slice(2) // partition + row id are the conflict key
     .map((name) => `${quoteIdent(name)}=excluded.${quoteIdent(name)}`)
     .join(', ');
-  return `INSERT INTO ${quoteIdent(table.name)} (${quoted}) VALUES ${values}
+  const sql = `INSERT INTO ${quoteIdent(table.name)} (${quoted}) VALUES ${values}
      ON CONFLICT (${quoteIdent(SYNC_PARTITION_COLUMN)}, ${quoteIdent(SYNC_ROW_ID_COLUMN)}) DO UPDATE SET ${updates}`;
+  if (dialect === 'sqlite') sqliteUpserts.set(table, sql);
+  return sql;
 }
 
 /**

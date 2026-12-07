@@ -1865,14 +1865,15 @@ export abstract class SqliteFamilyTransaction {
   protected writeRow(table: string, row: StoredRow): void {
     const p = this.partition;
     const compiled = this.table(table);
+    const scopesJson = JSON.stringify(row.scopes);
     this.run(
       `${deleteSqliteRowScopesSql(compiled)}
         AND (var, value) NOT IN (SELECT key, value FROM json_each(?))`,
-      [p, table, row.rowId, p, row.rowId, JSON.stringify(row.scopes)],
+      [p, table, row.rowId, p, row.rowId, scopesJson],
     );
     this.run(
       upsertSql(compiled, 'sqlite'),
-      upsertValues(compiled, p, row, 'sqlite'),
+      upsertValues(compiled, p, row, 'sqlite', scopesJson),
     );
     for (const [variable, value] of Object.entries(row.scopes)) {
       this.run(

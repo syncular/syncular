@@ -664,10 +664,12 @@ async function* sqliteImageSegment(
             beforeBatch = batch[batch.length - 1]?.rowId ?? beforeBatch;
             batch = rows;
             yielded += rows.length;
-            yield rows.map((row) => ({
-              ...row,
-              payload: projectRowPayload(current, pair.table, row.payload),
-            }));
+            yield current === pair.table
+              ? rows
+              : rows.map((row) => ({
+                  ...row,
+                  payload: projectRowPayload(current, pair.table, row.payload),
+                }));
             const last = rows[rows.length - 1];
             if (last === undefined || (rows !== probe && rows.length < 5_000))
               break;

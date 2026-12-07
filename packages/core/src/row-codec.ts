@@ -186,7 +186,20 @@ function readValue(reader: ByteReader, column: RowColumn): RowValue {
 
 /** One bit of a bitmap: LSB-first within byte `index / 8`. */
 function bitmapBit(bitmap: Uint8Array, index: number): boolean {
-  return (((bitmap[index >> 3] ?? 0) >> (index & 7)) & 1) !== 0;
+  return (bitmap[index >> 3]! & (1 << (index & 7))) !== 0;
+}
+
+function readBitmap(
+  reader: ByteReader,
+  bits: number,
+  paddingError: string,
+): Uint8Array {
+  const bitmap = reader.view(Math.ceil(bits / 8));
+  const tail = bits & 7;
+  if (tail !== 0 && bitmap[bitmap.length - 1]! >> tail !== 0) {
+    throw invalidInput(paddingError);
+  }
+  return bitmap;
 }
 
 /**
@@ -208,11 +221,12 @@ export function encodeSparseRow(
   values: readonly SparseRowValue[],
 ): Uint8Array {
   requireColumnCount(columns, values);
-  const presence = new Uint8Array(Math.ceil(columns.length / 8));
+  const writer = new ByteWriter();
+  const presence = writer.reserveBitmap(columns.length);
   let presentCount = 0;
   for (let i = 0; i < columns.length; i++) {
     if (values[i] === undefined) continue;
-    presence[i >> 3] = (presence[i >> 3] ?? 0) | (1 << (i & 7));
+    writer.setBit(presence, i);
     presentCount++;
   }
   const primaryKey = columns[primaryKeyIndex];
@@ -221,12 +235,12 @@ export function encodeSparseRow(
       `primary-key column index ${primaryKeyIndex} is outside the column table`,
     );
   }
-  if (!bitmapBit(presence, primaryKeyIndex)) {
+  if (values[primaryKeyIndex] === undefined) {
     throw new Error(
       `sparse row is missing the primary-key column ${primaryKey.name}`,
     );
   }
-  const nulls = new Uint8Array(Math.ceil(presentCount / 8));
+  const nulls = writer.reserveBitmap(presentCount);
   let present = 0;
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i];
@@ -236,20 +250,11 @@ export function encodeSparseRow(
       if (!column.nullable) {
         throw new EncodeError(`column ${column.name} is not nullable`);
       }
-      nulls[present >> 3] = (nulls[present >> 3] ?? 0) | (1 << (present & 7));
+      writer.setBit(nulls, present);
+    } else {
+      writeValue(writer, column, value);
     }
     present++;
-  }
-  const writer = new ByteWriter();
-  writer.raw(presence);
-  writer.raw(nulls);
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i];
-    const value = values[i];
-    if (column === undefined || value === undefined || value === null) {
-      continue;
-    }
-    writeValue(writer, column, value);
   }
   return writer.finish();
 }
@@ -270,15 +275,11 @@ export function decodeSparseRow(
   bytes: Uint8Array,
 ): SparseRowValue[] {
   const reader = new ByteReader(bytes);
-  const presenceLength = Math.ceil(columns.length / 8);
-  const presence = reader.raw(presenceLength);
-  for (let bit = columns.length; bit < presenceLength * 8; bit++) {
-    if (bitmapBit(presence, bit)) {
-      throw invalidInput(
-        'sparse row presence bitmap has a set padding bit (non-canonical encoding)',
-      );
-    }
-  }
+  const presence = readBitmap(
+    reader,
+    columns.length,
+    'sparse row presence bitmap has a set padding bit (non-canonical encoding)',
+  );
   const primaryKey = columns[primaryKeyIndex];
   if (primaryKey === undefined) {
     throw invalidInput(
@@ -294,15 +295,11 @@ export function decodeSparseRow(
   for (let i = 0; i < columns.length; i++) {
     if (bitmapBit(presence, i)) presentCount++;
   }
-  const nullLength = Math.ceil(presentCount / 8);
-  const nulls = reader.raw(nullLength);
-  for (let bit = presentCount; bit < nullLength * 8; bit++) {
-    if (bitmapBit(nulls, bit)) {
-      throw invalidInput(
-        'sparse row null bitmap sets a null bit for an absent column',
-      );
-    }
-  }
+  const nulls = readBitmap(
+    reader,
+    presentCount,
+    'sparse row null bitmap sets a null bit for an absent column',
+  );
   const values: SparseRowValue[] = [];
   let present = 0;
   for (let i = 0; i < columns.length; i++) {
@@ -314,6 +311,12 @@ export function decodeSparseRow(
     const isNull = bitmapBit(nulls, present);
     present++;
     if (!isNull) {
+      if (column.type === 'json') {
+        const raw = reader.str();
+        parseJsonDocument(raw, `json column ${column.name}`);
+        values.push(raw);
+        continue;
+      }
       const value = readValue(reader, column);
       // Push admission values (SPEC.md §2.4): one value set every storage
       // backend and core accepts. `blob_ref` canonicality is already checked
@@ -324,9 +327,6 @@ export function decodeSparseRow(
         value.includes('\u0000')
       ) {
         throw invalidInput(`string column ${column.name} holds U+0000`);
-      }
-      if (column.type === 'json' && typeof value === 'string') {
-        parseJsonDocument(value, `json column ${column.name}`);
       }
       if (
         column.type === 'float' &&
@@ -366,24 +366,19 @@ export function writeRow(
   values: readonly RowValue[],
 ): void {
   requireColumnCount(columns, values);
-  const bitmapLength = Math.ceil(columns.length / 8);
-  const bitmap = new Uint8Array(bitmapLength);
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i];
-    if (column === undefined) continue;
-    if (values[i] === null) {
-      if (!column.nullable) {
-        throw new EncodeError(`column ${column.name} is not nullable`);
-      }
-      bitmap[i >> 3] = (bitmap[i >> 3] ?? 0) | (1 << (i & 7));
-    }
-  }
-  writer.raw(bitmap);
+  const bitmap = writer.reserveBitmap(columns.length);
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i];
     const value = values[i];
-    if (column === undefined || value === null || value === undefined) continue;
-    writeValue(writer, column, value);
+    if (column === undefined || value === undefined) continue;
+    if (value === null) {
+      if (!column.nullable) {
+        throw new EncodeError(`column ${column.name} is not nullable`);
+      }
+      writer.setBit(bitmap, i);
+    } else {
+      writeValue(writer, column, value);
+    }
   }
 }
 
@@ -391,28 +386,20 @@ export function readRow(
   reader: ByteReader,
   columns: readonly RowColumn[],
 ): RowValue[] {
-  const bitmapLength = Math.ceil(columns.length / 8);
-  const bitmap = reader.raw(bitmapLength);
-  for (let i = columns.length; i < bitmapLength * 8; i++) {
-    if ((((bitmap[i >> 3] ?? 0) >> (i & 7)) & 1) !== 0) {
-      throw invalidInput('non-zero padding bit in row null bitmap');
-    }
-  }
+  const bitmap = readBitmap(
+    reader,
+    columns.length,
+    'non-zero padding bit in row null bitmap',
+  );
   const values: RowValue[] = [];
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i];
     if (column === undefined) continue;
-    const isNull = (((bitmap[i >> 3] ?? 0) >> (i & 7)) & 1) !== 0;
-    if (isNull) {
-      if (!column.nullable) {
-        throw invalidInput(
-          `null bit set for non-nullable column ${column.name}`,
-        );
-      }
-      values.push(null);
-    } else {
-      values.push(readValue(reader, column));
+    const isNull = bitmapBit(bitmap, i);
+    if (isNull && !column.nullable) {
+      throw invalidInput(`null bit set for non-nullable column ${column.name}`);
     }
+    values.push(isNull ? null : readValue(reader, column));
   }
   return values;
 }

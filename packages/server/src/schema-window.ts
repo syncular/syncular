@@ -69,7 +69,9 @@ export function projectRowValues(
   payload: Uint8Array,
 ): RowValue[] {
   const values = decodeRow(current.columns, payload);
-  return values.slice(0, target.columns.length);
+  if (target.columns.length < values.length)
+    values.length = target.columns.length;
+  return values;
 }
 
 export function projectRowPayload(

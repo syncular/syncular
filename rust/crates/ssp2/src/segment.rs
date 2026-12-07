@@ -5,7 +5,7 @@
 //! (`sync.schema_mismatch`) is the receiver's job, not the codec's.
 
 use crate::error::{DecodeError, Result};
-use crate::primitives::{parse_json_document, RawJson, Reader, Writer};
+use crate::primitives::{DiscardJson, RawJson, Reader, Writer};
 
 pub const SSG2_MAGIC: &[u8; 4] = b"SSG2";
 pub const SSG2_FORMAT_VERSION: u16 = 1;
@@ -143,7 +143,7 @@ pub struct RowsSegment {
 }
 
 /// Read one non-null column value per the §2.4 column-type table.
-fn read_column_value(r: &mut Reader<'_>, col: &Column) -> Result<ColumnValue> {
+fn read_column_value(r: &mut Reader<'_>, col: &Column, sparse: bool) -> Result<ColumnValue> {
     Ok(match col.ty {
         ColumnType::String => ColumnValue::String(r.str(&col.name)?),
         ColumnType::Integer => ColumnValue::Integer(r.i64(&col.name)?),
@@ -151,9 +151,10 @@ fn read_column_value(r: &mut Reader<'_>, col: &Column) -> Result<ColumnValue> {
         ColumnType::Boolean => ColumnValue::Boolean(r.bool(&col.name)?),
         // §2.4 tag 5: full rows keep the plain parse check so stored rows keep
         // decoding; `decode_sparse_row` applies the JSON validity rule on top.
+        ColumnType::Json if sparse => ColumnValue::Json(r.json(&col.name)?),
         ColumnType::Json => {
             let raw = r.str(&col.name)?;
-            if serde_json::from_str::<serde_json::Value>(&raw).is_err() {
+            if serde_json::from_str::<DiscardJson>(&raw).is_err() {
                 return Err(DecodeError::invalid(format!(
                     "json column {} does not parse as a JSON document",
                     col.name
@@ -195,7 +196,7 @@ fn set_bitmap_bit(bitmap: &mut [u8], index: usize) {
 /// then non-null values positionally in column order.
 pub fn decode_row(r: &mut Reader<'_>, columns: &[Column]) -> Result<Row> {
     let bitmap_len = columns.len().div_ceil(8);
-    let bitmap = r.take(bitmap_len, "row null bitmap")?.to_vec();
+    let bitmap = r.take(bitmap_len, "row null bitmap")?;
     // Padding bits (positions ≥ columnCount in the final byte) must be zero.
     for bit in columns.len()..bitmap_len * 8 {
         if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
@@ -217,7 +218,7 @@ pub fn decode_row(r: &mut Reader<'_>, columns: &[Column]) -> Result<Row> {
             row.push(None);
             continue;
         }
-        row.push(Some(read_column_value(r, col)?));
+        row.push(Some(read_column_value(r, col, false)?));
     }
     Ok(row)
 }
@@ -225,13 +226,20 @@ pub fn decode_row(r: &mut Reader<'_>, columns: &[Column]) -> Result<Row> {
 /// Encode one row canonically per §2.4.
 pub fn encode_row(w: &mut Writer, columns: &[Column], row: &Row) {
     let bitmap_len = columns.len().div_ceil(8);
-    let mut bitmap = vec![0u8; bitmap_len];
+    let mut inline = [0u8; 8];
+    let mut wide;
+    let bitmap = if bitmap_len <= inline.len() {
+        &mut inline[..bitmap_len]
+    } else {
+        wide = vec![0u8; bitmap_len];
+        &mut wide[..]
+    };
     for (i, value) in row.iter().enumerate() {
         if value.is_none() {
             bitmap[i / 8] |= 1 << (i % 8);
         }
     }
-    w.raw(&bitmap);
+    w.raw(bitmap);
     for value in row.iter().flatten() {
         write_column_value(w, value);
     }
@@ -254,16 +262,16 @@ pub fn decode_sparse_row(
 ) -> Result<SparseRow> {
     let mut r = Reader::new(bytes);
     let presence_len = columns.len().div_ceil(8);
-    let presence = r.take(presence_len, "sparse row presence bitmap")?.to_vec();
+    let presence = r.take(presence_len, "sparse row presence bitmap")?;
     for bit in columns.len()..presence_len * 8 {
-        if bitmap_bit(&presence, bit) {
+        if bitmap_bit(presence, bit) {
             return Err(DecodeError::invalid(
                 "sparse row presence bitmap has a set padding bit (non-canonical encoding)",
             ));
         }
     }
     let primary_key = columns.get(primary_key_index);
-    if primary_key.is_none() || !bitmap_bit(&presence, primary_key_index) {
+    if primary_key.is_none() || !bitmap_bit(presence, primary_key_index) {
         return Err(DecodeError::invalid(format!(
             "sparse row is missing the primary-key column {}",
             primary_key.map_or(primary_key_index.to_string(), |c| format!("{:?}", c.name))
@@ -271,9 +279,9 @@ pub fn decode_sparse_row(
     }
     let present_count: usize = presence.iter().map(|b| b.count_ones() as usize).sum();
     let null_len = present_count.div_ceil(8);
-    let nulls = r.take(null_len, "sparse row null bitmap")?.to_vec();
+    let nulls = r.take(null_len, "sparse row null bitmap")?;
     for bit in present_count..null_len * 8 {
-        if bitmap_bit(&nulls, bit) {
+        if bitmap_bit(nulls, bit) {
             return Err(DecodeError::invalid(
                 "sparse row null bitmap sets a null bit for an absent column",
             ));
@@ -282,14 +290,14 @@ pub fn decode_sparse_row(
     let mut row: SparseRow = Vec::with_capacity(columns.len());
     let mut present_index = 0usize;
     for (i, col) in columns.iter().enumerate() {
-        if !bitmap_bit(&presence, i) {
+        if !bitmap_bit(presence, i) {
             row.push(SparseSlot::Absent);
             continue;
         }
-        let is_null = bitmap_bit(&nulls, present_index);
+        let is_null = bitmap_bit(nulls, present_index);
         present_index += 1;
         if !is_null {
-            let value = read_column_value(&mut r, col)?;
+            let value = read_column_value(&mut r, col, true)?;
             // Push admission values (SPEC.md §2.4): one value set every
             // storage backend and core accepts. `blob_ref` canonicality is
             // already checked by `read_column_value` on every path.
@@ -299,9 +307,6 @@ pub fn decode_sparse_row(
                         "string column {} holds U+0000",
                         col.name
                     )));
-                }
-                ColumnValue::Json(raw) => {
-                    parse_json_document(&raw.0, &format!("json column {}", col.name))?;
                 }
                 ColumnValue::Float(v) if !v.is_finite() => {
                     return Err(DecodeError::invalid(format!(
@@ -484,15 +489,13 @@ pub fn encode_rows_segment(seg: &RowsSegment) -> Vec<u8> {
         w.u8(u8::from(col.nullable));
     }
     for block in &seg.blocks {
-        let mut bw = Writer::new();
-        for row in block {
-            bw.i64(row.server_version);
-            encode_row(&mut bw, &seg.columns, &row.values);
-        }
-        let row_bytes = bw.into_bytes();
         w.u32(block.len() as u32);
-        w.u32(row_bytes.len() as u32);
-        w.raw(&row_bytes);
+        let length_offset = w.reserve_u32();
+        for row in block {
+            w.i64(row.server_version);
+            encode_row(&mut w, &seg.columns, &row.values);
+        }
+        w.patch_byte_length(length_offset);
     }
     w.u32(0); // end-of-segment marker
     w.into_bytes()
@@ -501,6 +504,34 @@ pub fn encode_rows_segment(seg: &RowsSegment) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_segment_patches_blocks_with_wide_null_bitmaps() {
+        let columns = (0..65)
+            .map(|index| Column {
+                name: format!("c{index}"),
+                ty: ColumnType::String,
+                nullable: true,
+            })
+            .collect();
+        let mut values = vec![Some(ColumnValue::String("x".repeat(32))); 65];
+        values[63] = None;
+        values[64] = None;
+        let row = SegmentRow {
+            server_version: 1,
+            values,
+        };
+        let segment = RowsSegment {
+            table: "wide".into(),
+            schema_version: 1,
+            columns,
+            blocks: vec![vec![row.clone(), row.clone()], vec![row]],
+        };
+        assert_eq!(
+            decode_rows_segment(&encode_rows_segment(&segment)).unwrap(),
+            segment
+        );
+    }
 
     /// RFC §6.1 fixture: every §2.4 column type across 9 columns, so both
     /// bitmaps carry padding bits.
