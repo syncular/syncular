@@ -67,7 +67,7 @@ export class BunClientDatabase implements ClientDatabase {
   }
 
   queryReadOnly(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
-    const statement = prepareReadOnly(sql, () => {
+    const statement = prepareReadOnly(sql, (sql) => {
       const prepared = this.db.query(sql);
       // bun:sqlite exposes no `sqlite3_sql`, so the first statement ends at
       // the first `;` outside literals, identifiers and comments.

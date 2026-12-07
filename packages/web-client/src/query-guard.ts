@@ -33,6 +33,9 @@ function refuseRawSql(): never {
   );
 }
 
+const LEADING_EMPTY_STATEMENTS =
+  /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$))*/;
+
 /**
  * Prepare `sql` for the raw-SQL tier or throw `RawSqlError`. `prepare`
  * compiles the first statement only and returns it, the text SQLite compiled
@@ -40,7 +43,9 @@ function refuseRawSql(): never {
  */
 export function prepareReadOnly<S>(
   sql: string,
-  prepare: () => readonly [statement: S, first: string, reads: boolean],
+  prepare: (
+    sql: string,
+  ) => readonly [statement: S, first: string, reads: boolean],
 ): S {
   if (
     /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|explain\b|query\b|plan\b)*pragma\b/i.test(
@@ -49,14 +54,12 @@ export function prepareReadOnly<S>(
   ) {
     refuseRawSql();
   }
-  const [statement, first, reads] = prepare();
+  const statementSql = sql.replace(LEADING_EMPTY_STATEMENTS, '');
+  if (statementSql === '') refuseRawSql();
+  const [statement, first, reads] = prepare(statementSql);
   if (
-    sql
-      .slice(first.length)
-      .replace(
-        /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$))*/,
-        '',
-      ) !== ''
+    statementSql.slice(first.length).replace(LEADING_EMPTY_STATEMENTS, '') !==
+    ''
   ) {
     throw new RawSqlError('client.query() runs one statement per call.');
   }

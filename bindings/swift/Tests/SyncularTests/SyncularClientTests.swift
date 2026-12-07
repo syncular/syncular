@@ -10,7 +10,7 @@
 // is the hermetic path used here. We cover:
 //   init/create · command round-trip · mutate → readRows (optimistic row) ·
 //   query fast path · error surfacing · close idempotence · a network command
-//   failing loudly on the lean core.
+//   failing loudly without a configured transport.
 
 import Testing
 import Foundation
@@ -267,6 +267,65 @@ private final class TestConnectivitySignal: SyncularConnectivitySignal {
     #expect(result["id"]?.stringValue != nil)
 }
 
+// These tests share only the synchronized command and close methods.
+private final class ConcurrentTestClient: SyncularClient, @unchecked Sendable {}
+
+@Test func closeWakesIdlePolls() throws {
+    let client = try ConcurrentTestClient(
+        schema: todoSchema(),
+        config: SyncularConfig(headers: { _, _ in [:] })
+    )
+    let closed = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        client.close()
+        closed.signal()
+    }
+    try #require(closed.wait(timeout: .now() + 5) == .success)
+    #expect(throws: SyncularError.self) { try client.readRows(table: "todo") }
+}
+
+@Test func closeReleasesACommandWaitingForHeaders() async throws {
+    func wait(for signal: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { completed in
+            DispatchQueue.global().async {
+                completed.resume(returning: signal.wait(timeout: .now() + 5) == .success)
+            }
+        }
+    }
+
+    let asked = DispatchSemaphore(value: 0)
+    let release = AsyncStream<Void>.makeStream()
+    defer { release.continuation.finish() }
+    let client = try ConcurrentTestClient(
+        schema: todoSchema(),
+        config: SyncularConfig(baseUrl: "http://127.0.0.1:1", headers: { _, _ in
+            asked.signal()
+            for await _ in release.stream {}
+            return [:]
+        })
+    )
+    let result = AsyncStream<String>.makeStream()
+    DispatchQueue.global().async {
+        defer { result.continuation.finish() }
+        do {
+            try client.connectRealtime()
+        } catch let error as SyncularError {
+            result.continuation.yield(error.code)
+        } catch {
+            result.continuation.yield(String(describing: error))
+        }
+    }
+    try #require(await wait(for: asked))
+    let closed = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        client.close()
+        closed.signal()
+    }
+    try #require(await wait(for: closed))
+    var errors = result.stream.makeAsyncIterator()
+    #expect(await errors.next() == "client.closed")
+}
+
 @Test func aClientWithBaseUrlRequiresAHeadersSource() {
     var caught: SyncularError?
     do {
@@ -487,10 +546,8 @@ private final class StubbedReplyClient: SyncularClient {
     }
 }
 
-@Test func networkCommandReportsTransportUnavailableOnLeanCore() throws {
-    // The default dylib is the lean build (no native-transport). By design
-    // `sync()` never errors out-of-band — it returns {ok:false, errorCode} so
-    // the caller sees the failed round honestly rather than a silent no-op.
+@Test func networkCommandReportsAnUnconfiguredTransport() throws {
+    // Without a configured transport the round returns an error code.
     let client = try makeClient()
     defer { client.close() }
     let outcome = try client.sync()

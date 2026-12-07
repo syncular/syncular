@@ -9,7 +9,7 @@ import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 
 /**
- * The FFM (java.lang.foreign, JDK 22+) binding to the seven C functions of the
+ * The FFM (java.lang.foreign, JDK 22+) binding to the C ABI of the
  * syncular-ffi native core (rust/ffi.h). ZERO native-glue code — no JNI C shim,
  * no cbindgen: pure Panama downcalls. This keeps the Kotlin wrapper as thin as
  * the Swift one.
@@ -20,7 +20,7 @@ import java.lang.invoke.MethodHandle
  * is how a packaged app ships it (jniLibs on Android, a bundled resource on the
  * JVM).
  *
- * Marshaling contract: all seven functions take/return C strings. We copy Kotlin
+ * Marshaling contract: the JSON calls use C strings. We copy Kotlin
  * strings into a per-call [Arena] as UTF-8, call, then copy the returned C
  * string back out and free it with `syncular_free_string` — never the platform
  * `free`. Returned strings are heap-owned by the library.
@@ -33,6 +33,7 @@ internal object SyncularFfi {
     private val hPollEvent: MethodHandle
     private val hPollHeaders: MethodHandle
     private val hProvideHeaders: MethodHandle
+    private val hBeginClose: MethodHandle
     private val hClose: MethodHandle
     private val hFreeString: MethodHandle
 
@@ -54,6 +55,7 @@ internal object SyncularFfi {
         hPollEvent = downcall("syncular_client_poll_event", FunctionDescriptor.of(ptr, ptr, long))
         hPollHeaders = downcall("syncular_client_poll_headers", FunctionDescriptor.of(ptr, ptr, long))
         hProvideHeaders = downcall("syncular_client_provide_headers", FunctionDescriptor.of(ptr, ptr, long, ptr))
+        hBeginClose = downcall("syncular_client_begin_close", FunctionDescriptor.ofVoid(ptr))
         hClose = downcall("syncular_client_close", FunctionDescriptor.ofVoid(ptr))
         hFreeString = downcall("syncular_free_string", FunctionDescriptor.ofVoid(ptr))
     }
@@ -101,6 +103,10 @@ internal object SyncularFfi {
             val reply = hProvideHeaders.invokeExact(handle, requestId, headers) as MemorySegment
             return takeOwnedString(reply)
         }
+    }
+
+    fun clientBeginClose(handle: MemorySegment) {
+        hBeginClose.invokeExact(handle)
     }
 
     /** `syncular_client_close(handle)`. */

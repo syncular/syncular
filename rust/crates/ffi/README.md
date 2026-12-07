@@ -13,10 +13,10 @@ turns the clean-room Rust client into a native library with a small, stable
 over FFM), Flutter (`dart:ffi`), and desktop hosts, and the substrate a React
 Native TurboModule wraps.
 
-## The FFI surface (seven functions)
+## The FFI surface (eight functions)
 
 One constructor, one JSON-command dispatch, one event poll, one header
-question poll and its answer, and two lifecycle/memory functions. The full C signatures live in
+question poll and its answer, and three lifecycle and memory functions. The full C signatures live in
 [`rust/ffi.h`](../../ffi.h) (hand-written, dependency-free, kept in sync by the
 `header_matches_symbols` test):
 
@@ -27,6 +27,7 @@ char*  syncular_client_poll_event(void* handle, int64_t timeout_ms);
 char*  syncular_client_poll_headers(void* handle, int64_t timeout_ms);
 char*  syncular_client_provide_headers(void* handle, uint64_t request_id,
                                        const char* headers_json);
+void   syncular_client_begin_close(void* handle);
 void   syncular_client_close(void* handle);
 void   syncular_free_string(char* ptr);
 ```
@@ -86,9 +87,14 @@ ignores late answers and rejects a `headers` key in the client config.
 
 The event queue and the header channel sit outside the mutex that guards the
 client, so pump threads may block in `poll_event` and `poll_headers` while
-another thread issues commands. The host serializes commands. `close` fails a
-request waiting for headers with `client.closed` and releases a blocked
-`poll_headers` before it shuts the client down.
+another thread issues commands. The host serializes commands.
+`syncular_client_begin_close` wakes both poll channels and fails requests
+waiting for headers with `client.closed`. Use it after closing the host's
+call gate. Drain in-flight calls before freeing the handle with
+`syncular_client_close`. A direct close also wakes registered poll waiters.
+
+The C ABI catches Rust panics. Commands and header answers return
+`client.internal_error`. The constructor and polls return null.
 
 ### One command surface, conformance-locked
 
@@ -224,15 +230,15 @@ JSON-command-shaped: `command_json` in, `{result|error}` JSON out, bytes as
 **follow-up** for latency; the C ABI here is the stable substrate underneath it.
 
 **Swift, Kotlin and Flutter wrappers** (`bindings/swift`, `bindings/kotlin`,
-`bindings/flutter`) bind the seven functions and add typed conveniences over the
-command set.
+`bindings/flutter`) bind the C ABI and add typed conveniences over the command
+set.
 
 ## Repository read measurements
 
 The private `syncular-bench` driver enables `bench-internals` to borrow the
 handle's client between sequential calls. This Rust-only hook gives its raw
 SQLite comparison the same connection as the exported C query. Default builds
-omit the hook. The seven C functions and public command surface stay unchanged.
+omit the hook. The benchmark hook is private to Rust.
 
 Run `bun run bench --workload read --core rust --lane socket --boundary ffi
 --storage file --iterations 100` from the repository root on one line. Read

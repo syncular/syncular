@@ -1,5 +1,5 @@
 //! End-to-end exercise of the C-ABI surface from Rust (default build:
-//! client-local, no native transport). Proves the 7 functions marshal JSON,
+//! client-local, no native transport). Proves the C functions marshal JSON,
 //! run the shared command router, forward exact core events, and free cleanly.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -9,9 +9,9 @@ use std::ffi::{CStr, CString};
 use serde_json::{json, Value};
 
 use crate::{
-    syncular_client_close, syncular_client_command, syncular_client_new,
-    syncular_client_poll_event, syncular_client_poll_headers, syncular_client_provide_headers,
-    syncular_free_string,
+    syncular_client_begin_close, syncular_client_close, syncular_client_command,
+    syncular_client_new, syncular_client_poll_event, syncular_client_poll_headers,
+    syncular_client_provide_headers, syncular_free_string,
 };
 
 thread_local! {
@@ -410,7 +410,7 @@ fn ffi_progress_and_diagnostics_distinguish_connection_and_http_failure() {
     let config = CString::new(json!({"baseUrl": format!("http://{address}")}).to_string()).unwrap();
     let handle = syncular_client_new(config.as_ptr());
     assert!(!handle.is_null());
-    answer_headers(handle);
+    let headers = answer_headers(handle);
     let created = command(
         handle,
         "create",
@@ -507,6 +507,8 @@ fn ffi_progress_and_diagnostics_distinguish_connection_and_http_failure() {
     assert_eq!(snapshot["result"]["lastRound"]["status"], "succeeded");
     assert!(snapshot["result"]["lastRound"].get("causeKind").is_none());
     assert!(snapshot["result"]["lastRound"].get("httpStatus").is_none());
+    syncular_client_begin_close(handle);
+    headers.join().unwrap();
     syncular_client_close(handle);
     server.join().unwrap();
 }
@@ -762,14 +764,14 @@ pub(super) fn poll_headers(handle: *mut crate::Handle, timeout_ms: i64) -> Optio
 #[cfg(feature = "native-transport")]
 /// A header thread that answers every question with no headers until close
 /// releases its poll, as a host without authentication runs.
-pub(crate) fn answer_headers(handle: *mut crate::Handle) {
+pub(crate) fn answer_headers(handle: *mut crate::Handle) -> std::thread::JoinHandle<()> {
     let address = handle as usize;
     std::thread::spawn(move || {
         let handle = address as *mut crate::Handle;
         while let Some(question) = poll_headers(handle, -1) {
             provide(handle, question["requestId"].as_u64().unwrap(), Some("{}"));
         }
-    });
+    })
 }
 
 fn bearer(token: &str) -> Vec<(String, String)> {
@@ -878,6 +880,90 @@ fn close_fails_a_waiting_read_and_releases_a_blocked_poll() {
 }
 
 #[test]
+fn close_releases_indefinitely_blocked_event_polls() {
+    let handle = syncular_client_new(c"{}".as_ptr());
+    assert!(!handle.is_null());
+    let address = handle as usize;
+    let polls: Vec<_> = (0..2)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let event = syncular_client_poll_event(address as *mut crate::Handle, -1);
+                assert!(event.is_null());
+            })
+        })
+        .collect();
+    // Observe both calls registered before allowing close to free the handle.
+    while unsafe { &*handle }.queue.inner.lock().unwrap().pollers != polls.len() {
+        std::thread::yield_now();
+    }
+    syncular_client_close(handle);
+    for poll in polls {
+        poll.join().unwrap();
+    }
+}
+
+#[test]
+fn header_panics_return_through_the_c_abi_and_release_poll_registrations() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use syncular_client::native_transport::HeaderQuestions;
+
+    let mut handle = Box::new(crate::Handle::new(&json!({})).unwrap());
+    let panic_on_clock = std::sync::Arc::new(AtomicBool::new(false));
+    let clock = panic_on_clock.clone();
+    let ffi_thread = std::thread::current().id();
+    let asked = handle.asked.clone();
+    handle.questions = HeaderQuestions::new(
+        move |id, _, _| {
+            asked
+                .state
+                .lock()
+                .unwrap()
+                .questions
+                .push_back(json!({"requestId":id}));
+            asked.changed.notify_all();
+        },
+        move || {
+            assert!(
+                std::thread::current().id() != ffi_thread || !clock.load(Ordering::Relaxed),
+                "injected header clock panic"
+            );
+            0
+        },
+    );
+    let source = handle.questions.source();
+    let handle = Box::into_raw(handle);
+    let read = std::thread::spawn(move || source.read(&context(), None));
+    // The test clock stays at zero, so the question remains open.
+    assert_eq!(poll_headers(handle, -1).unwrap()["requestId"], 1);
+    let shared = unsafe { &*handle };
+    shared
+        .asked
+        .state
+        .lock()
+        .unwrap()
+        .questions
+        .push_back(json!({"requestId":1}));
+    panic_on_clock.store(true, Ordering::Relaxed);
+    assert_eq!(poll_headers(handle, 0), None);
+    assert_eq!(
+        provide(handle, 1, Some("{}")),
+        json!({"error":{"code":"client.internal_error","message":"native client panicked"}})
+    );
+    assert_eq!(
+        shared
+            .asked
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pollers,
+        0
+    );
+    syncular_client_begin_close(handle);
+    assert_eq!(read.join().unwrap().unwrap_err().code, "client.closed");
+    syncular_client_close(handle);
+}
+
+#[test]
 fn malformed_config_returns_null_handle() {
     let bad = CString::new("not json").unwrap();
     let handle = syncular_client_new(bad.as_ptr());
@@ -887,24 +973,25 @@ fn malformed_config_returns_null_handle() {
     assert!(syncular_client_new(headers.as_ptr()).is_null());
 }
 
-/// The seven exported symbols and the seven header declarations must be the
+/// The exported symbols and the header declarations must be the
 /// same set. Cheap `nm` inspection of the built staticlib; skipped (not
 /// failed) if the artifact or `nm` is absent so the test stays hermetic.
 #[test]
 fn header_matches_symbols() {
     use std::process::Command;
 
-    const EXPECTED: [&str; 7] = [
+    const EXPECTED: [&str; 8] = [
         "syncular_client_new",
         "syncular_client_command",
         "syncular_client_poll_event",
         "syncular_client_poll_headers",
         "syncular_client_provide_headers",
+        "syncular_client_begin_close",
         "syncular_client_close",
         "syncular_free_string",
     ];
 
-    // 1) The header declares exactly the seven functions.
+    // 1) The header declares each function.
     let header = include_str!("../../../ffi.h");
     for name in EXPECTED {
         assert!(
@@ -913,7 +1000,7 @@ fn header_matches_symbols() {
         );
     }
 
-    // 2) The built staticlib exports exactly those seven (nm inspection).
+    // 2) The built staticlib exports each function (nm inspection).
     let manifest = env!("CARGO_MANIFEST_DIR");
     let mut candidates = Vec::new();
     for profile in ["debug", "release"] {

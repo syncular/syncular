@@ -1,6 +1,6 @@
 # Embedding via C FFI
 
-The `syncular-ffi` crate packages the Rust client core as `libsyncular`, a native library with a five-function C ABI. This page is the contract for binding authors: the functions, the memory rules, the config and command JSON, the event queue, and the build artifacts. App developers on Swift, Kotlin, or Flutter use the SDK pages instead.
+The `syncular-ffi` crate packages the Rust client core as `libsyncular`, a native library with an eight-function C ABI. This page is the contract for binding authors: the functions, the memory rules, the config and command JSON, the event queue, and the build artifacts. App developers on Swift, Kotlin, or Flutter use the SDK pages instead.
 
 ::meta{for="Binding authors and hosts embedding libsyncular in a new language" time="12 minutes"}
 
@@ -32,6 +32,10 @@ Verbatim from [`rust/ffi.h`](https://github.com/syncular/syncular/blob/main/rust
 void *syncular_client_new(const char *config_json);
 char *syncular_client_command(void *handle, const char *command_json);
 char *syncular_client_poll_event(void *handle, int64_t timeout_ms);
+char *syncular_client_poll_headers(void *handle, int64_t timeout_ms);
+char *syncular_client_provide_headers(void *handle, uint64_t request_id,
+                                      const char *headers_json);
+void  syncular_client_begin_close(void *handle);
 void  syncular_client_close(void *handle);
 void  syncular_free_string(char *ptr);
 ```
@@ -39,11 +43,11 @@ void  syncular_free_string(char *ptr);
 | Rule | Detail |
 |---|---|
 | Encoding | All strings are UTF-8 and NUL-terminated. |
-| Ownership | The library owns the strings that `syncular_client_command` and `syncular_client_poll_event` return. Free each exactly once with `syncular_free_string`. Calling `free()` on one is undefined behavior. |
-| `poll_event` timeout | `timeout_ms < 0` blocks until an event arrives, `0` returns at once, `> 0` waits up to that many milliseconds. It returns NULL when nothing arrived. |
+| Ownership | The library owns the strings returned by commands, polls, and header answers. Free each exactly once with `syncular_free_string`. Calling `free()` on one is undefined behavior. |
+| Poll timeout | A negative timeout waits indefinitely, zero checks once, and a positive timeout sets the wait in milliseconds. Both polls return NULL on timeout or shutdown. |
 | Threads | The binding serializes `syncular_client_command` calls; commands on one handle never run concurrently. `poll_event` reads a queue outside the lock that guards the client, so a pump thread may block in it while another thread issues commands. |
 | NULL returns | `syncular_client_new` returns NULL on a malformed config or an unsupported transport. `syncular_client_command` returns NULL only for a NULL handle. |
-| Close | `syncular_client_close` releases the database, transport, and socket thread. The handle is invalid afterward, and no thread may be inside `poll_event` for it. |
+| Rust panic | Commands and header answers return `client.internal_error`. The constructor and polls return NULL. |
 
 ## Config JSON
 
@@ -113,7 +117,15 @@ Answer it with the `drainRealtime` command, `{"method": "drainRealtime", "params
 
 The reader holds at most 16 MiB of undrained text and delta payload. Past that bound it closes the socket and buffers a `transport.failed` loss with `causeKind` `inbound_overflow`; the next drain moves realtime to `lost` and emits a background `sync-intent` that reconnects and pulls what the dropped socket would have delivered (SPEC §8.8).
 
-A binding pumps `poll_event` on one background thread and forwards each event to the platform's event loop. Use a bounded wait such as 25 ms so the pump observes a stop flag, and stop and join the pump before `syncular_client_close`.
+A binding pumps `poll_event` on a background thread and forwards events to the platform loop. Use a bounded wait if the binding pauses event delivery while keeping the handle open. The header pump can wait indefinitely.
+
+## Closing a handle
+
+1. Stop admitting new calls on the handle.
+2. Call `syncular_client_begin_close`. It wakes both polls and fails pending header requests with `client.closed`.
+3. Wait for calls that already acquired the handle to finish. Then call `syncular_client_close` once to release the database, transport, and socket thread.
+
+A direct `syncular_client_close` also wakes registered poll waiters and waits for them. The host must synchronize calls still entering the handle before using direct close.
 
 ## Build artifacts
 

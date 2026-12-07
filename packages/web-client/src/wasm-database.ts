@@ -241,11 +241,11 @@ class WasmClientDatabase implements ClientDatabase {
 
   queryReadOnly(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
     this.#assertOwned();
-    prepareReadOnly(sql, () => {
+    const statementSql = prepareReadOnly(sql, (sql) => {
       const statement = this.#db.prepare(sql);
       try {
         return [
-          undefined,
+          sql,
           this.#sqlite3.capi.sqlite3_sql(statement.pointer),
           statement.isReadOnly() && statement.columnCount > 0,
         ] as const;
@@ -253,7 +253,7 @@ class WasmClientDatabase implements ClientDatabase {
         statement.finalize();
       }
     });
-    return this.query(sql, params);
+    return this.query(statementSql, params);
   }
 
   transaction<T>(fn: () => T): T {

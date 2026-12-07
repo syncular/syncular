@@ -405,7 +405,7 @@ fn drain_events(handle: *mut crate::Handle) {
 }
 
 /// An FFI client with realtime connected to the scripted server on `port`.
-fn ffi_realtime_client(port: u16) -> *mut crate::Handle {
+fn ffi_realtime_client(port: u16) -> (*mut crate::Handle, std::thread::JoinHandle<()>) {
     use crate::tests::{command, simple_schema};
     let config = std::ffi::CString::new(
         json!({
@@ -417,7 +417,7 @@ fn ffi_realtime_client(port: u16) -> *mut crate::Handle {
     .unwrap();
     let handle = crate::syncular_client_new(config.as_ptr());
     assert!(!handle.is_null());
-    crate::tests::answer_headers(handle);
+    let headers = crate::tests::answer_headers(handle);
     let created = command(
         handle,
         "create",
@@ -432,7 +432,7 @@ fn ffi_realtime_client(port: u16) -> *mut crate::Handle {
     assert!(subscribed["result"]["id"].is_string(), "{subscribed}");
     let connected = command(handle, "connectRealtime", json!({}));
     assert_eq!(connected["result"], json!({}), "{connected}");
-    handle
+    (handle, headers)
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn an_idle_ffi_host_is_woken_for_a_delta_and_applies_it_on_drain_realtime() {
         framed.extend_from_slice(&delta);
         ws.send(WsMessage::Binary(framed.into())).unwrap();
     });
-    let handle = ffi_realtime_client(port);
+    let (handle, headers) = ffi_realtime_client(port);
     let synced = command(handle, "syncUntilIdle", json!({}));
     assert_eq!(synced["result"]["ok"], true, "{synced}");
     drain_events(handle);
@@ -635,6 +635,8 @@ fn an_idle_ffi_host_is_woken_for_a_delta_and_applies_it_on_drain_realtime() {
         "{rows}"
     );
 
+    crate::syncular_client_begin_close(handle);
+    headers.join().unwrap();
     crate::syncular_client_close(handle);
     server.join().expect("server script completed");
 }
@@ -648,7 +650,7 @@ fn an_idle_ffi_host_is_woken_for_a_socket_loss() {
         let _ = ws.close(None);
         let _ = ws.flush();
     });
-    let handle = ffi_realtime_client(port);
+    let (handle, headers) = ffi_realtime_client(port);
     drain_events(handle);
 
     close_socket.send(()).unwrap();
@@ -662,6 +664,8 @@ fn an_idle_ffi_host_is_woken_for_a_socket_loss() {
     let intent = next_event(handle, "sync-intent");
     assert_eq!(intent["intent"]["kind"], "background", "{intent}");
 
+    crate::syncular_client_begin_close(handle);
+    headers.join().unwrap();
     crate::syncular_client_close(handle);
     server.join().expect("server script completed");
 }

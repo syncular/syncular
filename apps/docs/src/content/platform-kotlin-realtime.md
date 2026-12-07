@@ -18,7 +18,7 @@ Receive change events, connect realtime, and tie the client's lifetime to the An
 
 ## Receive events
 
-Set `client.listener`. The wrapper drains the core's `poll_event` queue on a daemon thread named `syncular-poll` with a 25 ms wait and calls the listener on that thread. Marshal to the UI thread before touching views. [Native client API](/native-client-api/#events) lists the event types.
+Set `client.listener`. The wrapper drains the core's `poll_event` queue on a daemon thread named `syncular-poll` with a wait of up to 200 ms and calls the listener on that thread. Marshal to the UI thread before touching views. [Native client API](/native-client-api/#events) lists the event types.
 
 ```kotlin title="Events.kt"
 client.listener = SyncularEventListener { event ->
@@ -44,7 +44,7 @@ override fun onStop() { super.onStop(); client.pause() }
 override fun onStart() { super.onStart(); client.resume() }
 ```
 
-`SyncularClient` is `AutoCloseable`; `client.use { ... }` scopes its lifetime. `close()` joins the poll thread before freeing the core, so the handle is never freed under an in-flight `poll_event`.
+`SyncularClient` is `AutoCloseable`; `client.use { ... }` scopes its lifetime. `close()` wakes both polls and cancels pending header requests. It waits for in-flight native calls before freeing the handle.
 
 ## Follow the network
 

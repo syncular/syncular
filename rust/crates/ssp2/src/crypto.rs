@@ -135,8 +135,8 @@ pub fn deserialize_plain(declared: DeclaredType, bytes: &[u8]) -> Result<PlainVa
                     .map_err(|_| DecryptError("decrypted json does not parse".to_owned()))?;
                 Ok(PlainValue::Json(text))
             } else if declared == DeclaredType::BlobRef {
-                parse_json_document(&text, "decrypted blob_ref")
-                    .map_err(|_| DecryptError("decrypted blob_ref does not parse".to_owned()))?;
+                crate::blob_ref::validate_blob_ref(&text)
+                    .map_err(|_| DecryptError("decrypted blob_ref is not canonical".to_owned()))?;
                 Ok(PlainValue::BlobRef(text))
             } else {
                 Ok(PlainValue::String(text))
@@ -312,13 +312,25 @@ mod tests {
         let unsafe_value = crate::primitives::I64_SAFE_MAX + 1;
         assert!(serialize_plain(&PlainValue::Integer(unsafe_value)).is_err());
         assert!(deserialize_plain(DeclaredType::Integer, &unsafe_value.to_le_bytes()).is_err());
-        assert!(deserialize_plain(DeclaredType::BlobRef, b"not json").is_err());
     }
 
     #[test]
     fn a_decrypted_json_value_outside_the_validity_rule_fails() {
         for raw in [r#"{"a":1e999,"a":1}"#, r#"{"a":"\u0000"}"#] {
             assert!(deserialize_plain(DeclaredType::Json, raw.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_authenticated_plaintext_without_a_canonical_blob_ref() {
+        let id = format!("sha256:{}", "a".repeat(64));
+        for raw in [
+            "not json".to_owned(),
+            r#"{"blobId":"x"}"#.to_owned(),
+            format!(r#"{{"byteLength":1,"blobId":"{id}"}}"#),
+        ] {
+            let env = encrypt_value(&PlainValue::BlobRef(raw), "k1", &KEY, NONCE).unwrap();
+            assert!(decrypt_value(DeclaredType::BlobRef, &env, provider).is_err());
         }
     }
 
@@ -332,7 +344,10 @@ mod tests {
             (DeclaredType::Json, PlainValue::Json("{\"a\":1}".to_owned())),
             (
                 DeclaredType::BlobRef,
-                PlainValue::BlobRef("{\"blobId\":\"x\"}".to_owned()),
+                PlainValue::BlobRef(format!(
+                    r#"{{"blobId":"sha256:{}","byteLength":1}}"#,
+                    "a".repeat(64)
+                )),
             ),
             (DeclaredType::Integer, PlainValue::Integer(9007199254740991)),
             (

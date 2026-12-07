@@ -510,7 +510,7 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: bun install --frozen-lockfile
 
-      # Kotlin/JVM (FFM) — check.sh builds the lean dylib, vendors it, and runs
+      # Kotlin/JVM (FFM) — check.sh builds the native library, vendors it, and runs
       # the offline hermetic gradle test against the real native core. Gradle is
       # provisioned by the setup-gradle action's wrapper-less invocation.
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
