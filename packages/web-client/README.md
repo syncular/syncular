@@ -939,7 +939,7 @@ remaining operation budget. Mutations appended during encoding enter the next
 request. Status and diagnostics use `COUNT(*)` without parsing pending bodies.
 Optimistic replay still reads the remaining outbox after each response. The
 100/1,000/10,000-commit workload and measured limits are recorded in
-[the reliability RFC](../../docs/RFC-RELIABILITY-DX.md#9-implementation-evidence-2026-09-05).
+[the reliability RFC](../../docs/rfcs/RFC-RELIABILITY-DX.md#9-implementation-evidence-2026-09-05).
 
 ## Reads during bootstrap and eviction
 
