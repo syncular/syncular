@@ -142,7 +142,7 @@ In React, `usePresence(scopeKey)` keeps the peer list live. It clears the previo
 
 ### Control-plane writes
 
-A session never blocks the socket on control-plane storage. An `ack` frame updates the connection cursor in memory and queues the cursor write, so `handleMessage` returns without waiting for storage. The host owns that boundary and drains it before it lets go of the storage.
+`handleMessage` starts processing an `ack` and returns without waiting for storage. If the acknowledgment is ahead of the session's last known sequence, the session checks the partition's latest committed sequence and log epoch before advancing the cursor.
 
 ```ts title="src/host.ts"
 session.handleMessage(text);

@@ -1,3 +1,4 @@
+import { base64url, fromBase64url } from './base64url';
 /**
  * Signed-URL segment delivery (SPEC.md §5.4): the native HMAC token
  * scheme, plus the delegated-presign alternative (S3/R2/GCS) behind one
@@ -207,24 +208,6 @@ export interface SegmentTokenClaims {
 }
 
 const encoder = new TextEncoder();
-
-// Runtime-neutral base64url: `btoa`/`atob` operate on binary strings and are
-// present in every supported runtime.
-function base64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '');
-}
-
-function fromBase64url(text: string): Uint8Array {
-  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'));
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 async function hmac(
   key: string | Uint8Array,

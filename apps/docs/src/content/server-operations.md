@@ -220,7 +220,13 @@ do {
 } while (!step.done);
 ```
 
-Revoke the binding from every actor before you erase: `resolveScopes` must stop granting it, or an authorized client can write new rows into it. Each call is one bounded step. While rows of the binding exist, a step deletes up to `maxRows` of them in one commit on the ordinary push path, under the partition lock, with actor `syncular.erase`. Host validators and commit validators do not run on that commit. Clients that hold the rows delete them on their next pull, realtime sockets are woken, and no segment built before the erasure is served again. After the commit the step deletes every blob that an erased row referenced and no remaining row references; `step.blobsErased` lists them. Once no row is left, each step removes up to `maxRows` upsert change records per table, then the change-scope index entries left without a change, then the stored row (`serverRow`) of up to `maxRows` stored conflict results whose conflicting row carried the binding. The step reports `done: true` when it removed nothing.
+Make `resolveScopes` stop granting the binding to every actor before erasure. An actor who retains the binding can write new rows into it.
+
+While the binding has live rows, each step deletes up to `maxRows` in one commit as `syncular.erase`. The commit uses the ordinary push path under the partition lock and skips host and commit validators. The server wakes realtime sessions and invalidates earlier bootstrap segments for the binding. Clients holding the deleted rows drop them on their next pull.
+
+If a blob store is configured, the step reacquires the partition write lock after the commit. It holds the lock while it checks remaining references and deletes unreferenced blobs from the erased rows. `step.blobsErased` lists the blobs the store deleted.
+
+Once the binding has no live rows, each step removes up to `maxRows` of its upsert change records per table. It then removes up to `maxRows` change-scope index entries per table for commits with no remaining changes for the binding. It clears `serverRow` from up to `maxRows` stored conflict results for the binding per table. The step reports `done: true` when it removes nothing.
 
 The commit log keeps the erasure's delete records, because a client whose cursor precedes the erasure needs them to drop its rows. Delete records, tombstones, and commit metadata hold row ids and actor ids and no row payload; they leave with [commit-log pruning](#commit-log-pruning). Idempotency results survive pruning, so a late retry never applies twice; after erasure a replayed conflict result of the binding carries an empty `serverRow`. Rows outside the binding stay, even when an erased account wrote them; end those with an ordinary commit before you erase. Client records keyed by actor (`sync_clients`) belong to your account cleanup. Bootstrap segments in the segment store expire with their TTL.
 

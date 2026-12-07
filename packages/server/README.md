@@ -1336,17 +1336,7 @@ within a commit retain one index entry.
 
 ### Multi-instance fanout (LISTEN/NOTIFY)
 
-Behind a load balancer, a commit applied on instance A fans out to A's
-local realtime sessions in-memory, but a client whose socket lives on
-instance B never sees it. `PostgresFanout` bridges the gap: after a commit
-lands, the originating instance `NOTIFY`s `syncular_commit` with a
-`<partition>:<commitSeq>` payload; every instance runs a `listen()` loop
-that, on a notification, calls `hub.wake(partition, 'catchup-required')` —
-remote sessions then pull the delta from the shared Postgres storage they
-already read from (§8.3). NOTIFY payloads are capped (~8 KB) and are not an
-ordered delta channel, so we wake rather than re-broadcast bytes; only
-cross-instance delivery pays the re-pull. Single-instance deployments
-install no fanout at all.
+Use `PostgresFanout` when multiple server instances share Postgres. After a commit, the originating instance sends a notification on `syncular_commit` with the base64url-encoded partition and the commit sequence. Each instance's listener calls `hub.wakeBehind(partition, commitSeq)`. Sessions behind that sequence receive a `catchup-required` wake and pull from shared Postgres storage (§8.3).
 
 ```ts
 import { PostgresFanout, type PgNotificationConnection } from '@syncular/server';

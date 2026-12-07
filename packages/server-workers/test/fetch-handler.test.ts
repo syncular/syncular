@@ -111,6 +111,58 @@ async function makeHandler(
   return (request: Request) => handler(request, env, ctx);
 }
 
+test('realtime matches the configured route and leaves admin paths to the admin router', async () => {
+  const db = new D1DatabaseDouble();
+  const storage = new D1ServerStorage(db);
+  await storage.migrate();
+  await storage.touchPartition(PARTITION, 0, TEST_LOG_EPOCH);
+  const config: SyncServerConfig = {
+    schema: SCHEMA,
+    storage,
+    segments: new MemorySegmentStore(),
+    resolveScopes: () => ({}),
+  };
+  const namespace = new FakeDurableObjectNamespace(db, {
+    syncConfig: (storage) => ({ ...config, storage }),
+  });
+  let upgradeAuthCalls = 0;
+  let realtimePath: string | undefined;
+  const handler = createWorkersFetchHandler({
+    config: () => ({
+      config,
+      authenticate: async () => ({ actorId: ACTOR_ID, partition: PARTITION }),
+    }),
+    realtime: () => ({
+      namespace,
+      ...(realtimePath === undefined ? {} : { path: realtimePath }),
+      authenticate: () => {
+        upgradeAuthCalls += 1;
+        return undefined;
+      },
+    }),
+    admin: () => ({ path: '/admin/', authorize: () => true }),
+  });
+  const send = (path: string) =>
+    handler(
+      new Request(`https://worker.example${path}`, {
+        headers: { upgrade: 'websocket' },
+      }),
+      undefined,
+      { waitUntil: () => {}, passThroughOnException: () => {} },
+    );
+
+  expect((await send('/admin')).status).toBe(200);
+  expect((await send('/admin/')).status).toBe(200);
+  expect((await send('/admin/realtime')).status).toBe(404);
+  expect((await send('/other/realtime')).status).toBe(404);
+  expect(upgradeAuthCalls).toBe(0);
+  expect((await send('/realtime/')).status).toBe(401);
+  realtimePath = '/api/realtime/';
+  expect((await send('/api/realtime')).status).toBe(401);
+  expect((await send('/other/api/realtime/')).status).toBe(404);
+  expect(upgradeAuthCalls).toBe(2);
+});
+
 function syncRequest(frames: RequestFrame[], clientId = 'client-1'): Request {
   const bytes = encodeMessage({
     wireVersion: PROTOCOL_WIRE_VERSION,

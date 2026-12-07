@@ -1895,6 +1895,15 @@ export abstract class SqliteFamilyTransaction {
     );
   }
 
+  async hasBlobReferences(blobId: string): Promise<boolean> {
+    this.assertOpen();
+    const rows = await this.all(
+      'SELECT 1 FROM sync_blob_refs WHERE partition=? AND blob_id=? LIMIT 1',
+      [this.partition, blobId],
+    );
+    return rows.length > 0;
+  }
+
   async setBlobRefs(
     table: string,
     rowId: string,

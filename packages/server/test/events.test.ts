@@ -613,6 +613,20 @@ describe('segment download events', () => {
     );
     const failed = ofType(cap.events, 'scopes.resolve_failed');
     expect(failed[0]?.phase).toBe('segment-download');
+    await expect(
+      handleSegmentDownload(
+        {
+          ...t.ctx,
+          resolveScopes() {
+            throw syncError('sync.invalid_request', 'resolver failed');
+          },
+        },
+        {
+          segmentId: ref.segmentId,
+          scopesHeader: JSON.stringify({ project_id: ['p1'] }),
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'sync.forbidden', httpStatus: 403 });
   });
 });
 

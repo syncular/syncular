@@ -73,3 +73,33 @@ describe('SigV4 golden vectors (AWS docs, examplebucket)', () => {
     );
   });
 });
+
+test('mixed-case caller headers sign once using lowercase names and the URL host', async () => {
+  const args = {
+    method: 'GET',
+    url: new URL('https://examplebucket.s3.amazonaws.com/test.txt'),
+    region: 'us-east-1',
+    credentials: AWS_EXAMPLE_CREDENTIALS,
+    nowMs: AWS_EXAMPLE_NOW_MS,
+    payloadHash: EMPTY_PAYLOAD_SHA256,
+    expiresSeconds: 86400,
+  };
+  const mixed = {
+    Host: 'override.invalid',
+    Range: 'bytes=0-8',
+    range: 'bytes=0-9',
+    'X-Amz-Date': 'override',
+  };
+  const canonical = { range: 'bytes=0-9', 'x-amz-date': 'override' };
+  expect(await signRequest({ ...args, headers: mixed })).toEqual(
+    await signRequest({ ...args, headers: canonical }),
+  );
+  expect((await presignUrl({ ...args, headers: mixed })).href).toBe(
+    (await presignUrl({ ...args, headers: canonical })).href,
+  );
+  expect(
+    (await presignUrl({ ...args, headers: mixed })).searchParams.get(
+      'X-Amz-SignedHeaders',
+    ),
+  ).toBe('host;range;x-amz-date');
+});

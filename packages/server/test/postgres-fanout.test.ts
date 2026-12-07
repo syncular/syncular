@@ -39,6 +39,9 @@ test('malformed payloads parse to undefined', () => {
   expect(parseFanoutPayload('cGFydA:notanumber')).toBeUndefined();
   expect(parseFanoutPayload('cGFydA:-1')).toBeUndefined();
   expect(parseFanoutPayload('cGFydA:1.5')).toBeUndefined();
+  expect(parseFanoutPayload('cGF*ydA:1')).toBeUndefined();
+  expect(parseFanoutPayload('_w:1')).toBeUndefined(); // invalid UTF-8
+  expect(parseFanoutPayload('cGFydA:9007199254740992')).toBeUndefined();
 });
 
 test('install wakes the hub on a received notification', async () => {
@@ -132,4 +135,32 @@ test('a repeated LISTEN wakes every local session to catch up', async () => {
   // it was down are lost, so every session re-pulls.
   onListen?.();
   expect(wakeAlls).toEqual(['catchup-required']);
+});
+
+test('a failed LISTEN can be retried and notifications use the sequence-aware wake', async () => {
+  let attempts = 0;
+  let received: ((payload: string) => void) | undefined;
+  const wakes: [string, number][] = [];
+  const hub: FanoutWakeTarget = {
+    wake() {
+      throw new Error('expected a sequence-aware wake');
+    },
+    wakeBehind(partition, seq) {
+      wakes.push([partition, seq]);
+    },
+    wakeAll() {},
+  };
+  const fanout = new PostgresFanout({
+    async listen(_channel, handler) {
+      if (++attempts === 1) throw new Error('LISTEN failed');
+      received = handler;
+    },
+    async notify(_channel, payload) {
+      received?.(payload);
+    },
+  });
+  await expect(fanout.install(hub)).rejects.toThrow('LISTEN failed');
+  await fanout.install(hub);
+  await fanout.notifyCommit('part-9', 123);
+  expect(wakes).toEqual([['part-9', 123]]);
 });

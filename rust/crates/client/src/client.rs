@@ -11222,6 +11222,7 @@ impl SyncClient {
                                     let server_row_json = self
                                         .schema
                                         .table(&table)
+                                        .filter(|_| !server_row.is_empty())
                                         .and_then(|t| {
                                             decode_row_bytes(t, server_row, &self.encryption)
                                                 .ok()

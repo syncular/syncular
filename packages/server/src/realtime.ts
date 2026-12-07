@@ -188,10 +188,12 @@ class PresenceRegistry {
   }
 
   delete(partition: string, scopeKey: string, session: RealtimeSession): void {
-    const sessions = this.#byKey.get(partition)?.get(scopeKey);
-    if (sessions === undefined) return;
+    const byScope = this.#byKey.get(partition);
+    const sessions = byScope?.get(scopeKey);
+    if (byScope === undefined || sessions === undefined) return;
     sessions.delete(session);
-    if (sessions.size === 0) this.#byKey.get(partition)?.delete(scopeKey);
+    if (sessions.size === 0) byScope.delete(scopeKey);
+    if (byScope.size === 0) this.#byKey.delete(partition);
   }
 
   /** Sessions holding a document on a key. */
@@ -345,18 +347,32 @@ export class RealtimeSession {
     }
     if ((parsed as { type?: unknown }).type !== 'ack') return;
     const cursor = (parsed as { cursor?: unknown }).cursor;
-    if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor)) return;
-    while ((this.#unacked[0]?.commitSeq ?? Infinity) <= cursor) {
-      this.#unackedBytes -= this.#unacked.shift()!.bytes;
+    if (
+      typeof cursor !== 'number' ||
+      !Number.isSafeInteger(cursor) ||
+      cursor < 0
+    ) {
+      return;
     }
-    this.cursor = Math.max(this.cursor, cursor);
-    // The client may have caught up through another binding (§8.4). Its ack
-    // proves those commits no longer need socket notifications, so the next
-    // notification must be adjacent to the acknowledged cursor.
-    this.lastKnownSeq = Math.max(this.lastKnownSeq, this.cursor);
-    if (this.cursor >= this.#wakeRequiredThroughSeq) this.wakePending = false;
-    // §8.2: acks update the client cursor record without an HTTP pull.
-    this.#persistCursor(cursor);
+    const write = (async () => {
+      // An HTTP pull or a pull on another binding can see commits the hub
+      // missed. Verify these acks against committed state before applying them.
+      if (
+        cursor > this.lastKnownSeq &&
+        (cursor > (await this.#storage.getMaxCommitSeq(this.partition)) ||
+          (await this.#storage.getPartitionLogEpoch(this.partition)) !==
+            this.logEpoch)
+      ) {
+        return;
+      }
+      await this.#acknowledge(cursor);
+    })();
+    write.catch((error: unknown) => {
+      this.#controlFailure ??= error;
+    });
+    this.#controlTail = Promise.allSettled([this.#controlTail, write]).then(
+      () => undefined,
+    );
   }
 
   /**
@@ -909,27 +925,23 @@ export class RealtimeSession {
     this.#hub.disconnect(this);
   }
 
-  #persistCursor(cursor: number): void {
-    // §8.2: start the write now and keep it on the control tail so `drain()`
-    // can await it. Two acks may write concurrently: storage folds them with
-    // `MAX(cursor, ?)`, so neither order loses the later cursor.
-    const write = (async () => {
-      await this.#storage.advanceClientCursor(
-        this.partition,
-        this.clientId,
-        this.actorId,
-        this.logEpoch,
-        cursor,
-        this.#clock(),
-      );
-    })();
-    write.catch((error: unknown) => {
-      // Best-effort for the connection (the next pull repairs the cursor);
-      // `drain()` carries the first failure to the host.
-      this.#controlFailure ??= error;
-    });
-    this.#controlTail = Promise.allSettled([this.#controlTail, write]).then(
-      () => undefined,
+  #acknowledge(cursor: number): Promise<void> {
+    while ((this.#unacked[0]?.commitSeq ?? Infinity) <= cursor) {
+      this.#unackedBytes -= this.#unacked.shift()!.bytes;
+    }
+    this.cursor = Math.max(this.cursor, cursor);
+    // The client may have caught up through another binding (§8.4). Its ack
+    // proves those commits no longer need socket notifications, so the next
+    // notification must be adjacent to the acknowledged cursor.
+    this.lastKnownSeq = Math.max(this.lastKnownSeq, this.cursor);
+    if (this.cursor >= this.#wakeRequiredThroughSeq) this.wakePending = false;
+    return this.#storage.advanceClientCursor(
+      this.partition,
+      this.clientId,
+      this.actorId,
+      this.logEpoch,
+      cursor,
+      this.#clock(),
     );
   }
 

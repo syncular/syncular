@@ -757,15 +757,25 @@ async function* streamResponse(
               }),
             );
           }
-          const target = schema.tables.get(table)!;
+          const target = schema.tables.get(table);
+          if (target === undefined) {
+            return {
+              ...result,
+              serverRow: new Uint8Array(0),
+              conflictColumns: new Uint8Array(0),
+            };
+          }
           const bitmapBytes = Math.ceil(target.columns.length / 8);
           return {
             ...result,
-            serverRow: projectRowPayload(
-              currentSchema.tables.get(table)!,
-              target,
-              result.serverRow,
-            ),
+            serverRow:
+              result.serverRow.length === 0
+                ? result.serverRow
+                : projectRowPayload(
+                    currentSchema.tables.get(table)!,
+                    target,
+                    result.serverRow,
+                  ),
             conflictColumns: result.conflictColumns
               .slice(0, bitmapBytes)
               .map((byte, i) =>

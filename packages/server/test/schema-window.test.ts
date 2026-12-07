@@ -13,6 +13,7 @@ import {
 import {
   compileSchema,
   createRealtimeHub,
+  eraseScopeValue,
   handleSyncRequest,
   handleSegmentDownload,
   schemaWindowOf,
@@ -404,5 +405,57 @@ test('an N-1 replay that no longer carries the conflicting operation fails loudl
   expect(JSON.parse(error.details ?? '{}')).toEqual({
     clientCommitId: 'reused',
     opIndex: 1,
+  });
+});
+
+test('an N-1 replay can return a conflict whose row was erased', async () => {
+  const { t, round } = fixture();
+  await round([
+    pushCommit('insert', [upsert('tasks', 't1', taskRow('t1', 'p1'))]),
+  ]);
+  const stale = pushCommit('stale', [
+    upsert('tasks', 't1', taskRow('t1', 'p1', 'stale'), 0),
+  ]);
+  const before = await round([stale]);
+  expect(
+    before.frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({ results: [{ status: 'conflict' }] });
+  while (
+    !(
+      await eraseScopeValue(t.ctx, {
+        partition: t.ctx.partition,
+        variable: 'project_id',
+        value: 'p1',
+      })
+    ).done
+  ) {}
+  const replay = await round([stale]);
+  expect(
+    replay.frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({
+    results: [{ status: 'conflict', serverRow: new Uint8Array(0) }],
+  });
+});
+
+test('an N-1 replay omits the row and bitmap of a table introduced at the head', async () => {
+  const { round } = fixture();
+  const payload = encodeSparseRow(current.tables[2]!.columns, 0, ['n1']);
+  await round([pushCommit('insert', [upsert('new_rows', 'n1', payload)])], 3);
+  const stale = pushCommit('stale', [upsert('new_rows', 'n1', payload, 0)]);
+  const before = await round([stale], 3);
+  expect(
+    before.frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({ results: [{ status: 'conflict' }] });
+  const replay = await round([stale]);
+  expect(
+    replay.frames.find((frame) => frame.type === 'PUSH_RESULT'),
+  ).toMatchObject({
+    results: [
+      {
+        status: 'conflict',
+        serverRow: new Uint8Array(0),
+        conflictColumns: new Uint8Array(0),
+      },
+    ],
   });
 });

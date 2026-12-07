@@ -14,7 +14,7 @@
  *      → `NOTIFY syncular_commit, '<partition>:<commitSeq>'`;
  *   2. every instance runs a `listen()` loop on a dedicated connection;
  *      on a notification it parses the payload and calls
- *      `hub.wake(partition, 'sync')`.
+ *      `hub.wakeBehind(partition, commitSeq)`.
  *
  * ## Why wake, not re-broadcast the delta
  *
@@ -26,8 +26,8 @@
  * the full delta with no extra read); only *cross-instance* delivery pays
  * the re-pull. Single-instance deployments never install a fanout at all.
  *
- * The payload carries `commitSeq` purely for observability/ordering in logs;
- * the wake itself is seq-agnostic (a session pulls whatever it is behind).
+ * The payload carries `commitSeq` so hubs wake only sessions that have
+ * yet to observe it.
  *
  * ## Listener gaps
  *
@@ -42,6 +42,7 @@
  * and skips cleanly; the payload encode/parse is unit-tested hermetically.
  */
 import type { WakeReason } from '@syncular/core';
+import { base64url, fromBase64url } from './base64url';
 
 /** The channel every syncular instance LISTENs on. */
 export const FANOUT_CHANNEL = 'syncular_commit';
@@ -64,9 +65,7 @@ export interface FanoutPayload {
  * frame; commitSeq is a plain decimal integer.
  */
 export function encodeFanoutPayload(payload: FanoutPayload): string {
-  const partition = Buffer.from(payload.partition, 'utf8').toString(
-    'base64url',
-  );
+  const partition = base64url(new TextEncoder().encode(payload.partition));
   return `${partition}:${payload.commitSeq}`;
 }
 
@@ -77,11 +76,15 @@ export function parseFanoutPayload(text: string): FanoutPayload | undefined {
   const partitionB64 = text.slice(0, sep);
   const seqText = text.slice(sep + 1);
   const commitSeq = Number.parseInt(seqText, 10);
-  if (!Number.isFinite(commitSeq) || commitSeq < 0) return undefined;
-  if (!/^\d+$/.test(seqText)) return undefined;
+  if (!Number.isSafeInteger(commitSeq) || commitSeq < 0) return undefined;
+  if (!/^\d+$/.test(seqText) || !/^[\w-]+$/.test(partitionB64))
+    return undefined;
   let partition: string;
   try {
-    partition = Buffer.from(partitionB64, 'base64url').toString('utf8');
+    partition = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(fromBase64url(partitionB64));
   } catch {
     return undefined;
   }
@@ -92,6 +95,7 @@ export function parseFanoutPayload(text: string): FanoutPayload | undefined {
 /** The hub surface the fanout wakes (a `RealtimeHub` satisfies this). */
 export interface FanoutWakeTarget {
   wake(partition: string, reason: WakeReason): void;
+  wakeBehind?(partition: string, commitSeq: number): void;
   wakeAll(reason: WakeReason): void;
 }
 
@@ -137,19 +141,28 @@ export class PostgresFanout {
     if (this.#installed) throw new Error('fanout already installed');
     this.#installed = true;
     let listening = false;
-    await this.#conn.listen(
-      FANOUT_CHANNEL,
-      (payload) => {
-        const parsed = parseFanoutPayload(payload);
-        if (parsed === undefined) return; // ignore malformed frames
-        hub.wake(parsed.partition, FANOUT_WAKE_REASON);
-      },
-      () => {
-        // A repeated LISTEN follows a gap whose notifications are lost.
-        if (listening) hub.wakeAll(FANOUT_WAKE_REASON);
-        listening = true;
-      },
-    );
+    try {
+      await this.#conn.listen(
+        FANOUT_CHANNEL,
+        (payload) => {
+          const parsed = parseFanoutPayload(payload);
+          if (parsed === undefined) return; // ignore malformed frames
+          if (hub.wakeBehind !== undefined) {
+            hub.wakeBehind(parsed.partition, parsed.commitSeq);
+          } else {
+            hub.wake(parsed.partition, FANOUT_WAKE_REASON);
+          }
+        },
+        () => {
+          // A repeated LISTEN follows a gap whose notifications are lost.
+          if (listening) hub.wakeAll(FANOUT_WAKE_REASON);
+          listening = true;
+        },
+      );
+    } catch (error) {
+      this.#installed = false;
+      throw error;
+    }
   }
 
   /** Fan an applied commit out to the other instances. */
