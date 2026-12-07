@@ -65,7 +65,7 @@ public struct PatientDisplayRow: Sendable, Equatable {
         let displayName = row["displayName"]?.stringValue
         if displayName == nil, let value = row["displayName"], value != .null { return nil }
         self.displayName = displayName
-        let displayOrder = row["displayOrder"]?.numberValue.flatMap { Int(exactly: $0) }
+        let displayOrder = row["displayOrder"]?.numberValue.flatMap({ Int(exactly: $0) })
         if displayOrder == nil, let value = row["displayOrder"], value != .null { return nil }
         self.displayOrder = displayOrder
     }

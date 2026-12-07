@@ -48,7 +48,7 @@ function rowAccessor(column: QueryColumn): string {
     case 'blob_ref':
       return `${key}?.stringValue`;
     case 'integer':
-      return `${key}?.numberValue.flatMap { Int(exactly: $0) }`;
+      return `${key}?.numberValue.flatMap({ Int(exactly: $0) })`;
     case 'float':
       return `${key}?.numberValue`;
     case 'boolean':

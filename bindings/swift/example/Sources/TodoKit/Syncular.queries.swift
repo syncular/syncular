@@ -27,7 +27,7 @@ public struct ListNotesRow: Sendable, Equatable {
         self.listId = listId
         guard let body = row["body"]?.stringValue else { return nil }
         self.body = body
-        guard let updatedAtMs = row["updatedAtMs"]?.numberValue.map(Int.init) else { return nil }
+        guard let updatedAtMs = row["updatedAtMs"]?.numberValue.flatMap({ Int(exactly: $0) }) else { return nil }
         self.updatedAtMs = updatedAtMs
     }
 }
@@ -40,9 +40,12 @@ public enum SyncularSchemaQueries {
     /// Run the listNotes named query (SELECT-only).
     public static func listNotes(client: SyncularClient, listId: String) throws -> [ListNotesRow] {
         let params: [JSONValue] = [.string(listId)]
-        return try client.query(listNotesSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ListNotesRow(row: fields)
+        return try client.query(listNotesSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ListNotesRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("listNotes")]))
+            }
+            return decoded
         }
     }
 }

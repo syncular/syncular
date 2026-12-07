@@ -144,7 +144,7 @@ public struct ListProjectTasksRow: Sendable, Equatable {
         self.title = title
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        let priority = row["priority"]?.numberValue.flatMap({ Int(exactly: $0) })
         if priority == nil, let value = row["priority"], value != .null { return nil }
         self.priority = priority
         let estimate = row["estimate"]?.numberValue
@@ -178,7 +178,7 @@ public struct ProjectDocCountRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let projectId = row["projectId"]?.stringValue else { return nil }
         self.projectId = projectId
-        let docCount = row["docCount"]?.numberValue.flatMap { Int(exactly: $0) }
+        let docCount = row["docCount"]?.numberValue.flatMap({ Int(exactly: $0) })
         if docCount == nil, let value = row["docCount"], value != .null { return nil }
         self.docCount = docCount
     }
@@ -195,7 +195,7 @@ public struct ReportingTasksByPriorityRow: Sendable, Equatable {
         self.id = id
         guard let title = row["title"]?.stringValue else { return nil }
         self.title = title
-        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        let priority = row["priority"]?.numberValue.flatMap({ Int(exactly: $0) })
         if priority == nil, let value = row["priority"], value != .null { return nil }
         self.priority = priority
     }
@@ -260,7 +260,7 @@ public struct TaskValueTypesRow: Sendable, Equatable {
         self.id = id
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        let priority = row["priority"]?.numberValue.flatMap({ Int(exactly: $0) })
         if priority == nil, let value = row["priority"], value != .null { return nil }
         self.priority = priority
         let estimate = row["estimate"]?.numberValue
@@ -402,10 +402,10 @@ public struct SearchTasksRow: Sendable, Equatable {
         self.title = title
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        let priority = row["priority"]?.numberValue.flatMap({ Int(exactly: $0) })
         if priority == nil, let value = row["priority"], value != .null { return nil }
         self.priority = priority
-        let estimatedAt = row["estimatedAt"]?.numberValue.flatMap { Int(exactly: $0) }
+        let estimatedAt = row["estimatedAt"]?.numberValue.flatMap({ Int(exactly: $0) })
         if estimatedAt == nil, let value = row["estimatedAt"], value != .null { return nil }
         self.estimatedAt = estimatedAt
     }

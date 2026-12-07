@@ -6,6 +6,7 @@ package dev.syncular.example
 
 import dev.syncular.JsonValue
 import dev.syncular.SyncularClient
+import dev.syncular.SyncularException
 
 private fun queryRowBool(value: JsonValue?): Boolean? {
     value?.bool?.let { return it }
@@ -17,7 +18,7 @@ private fun queryRowBytes(value: JsonValue?): ByteArray? {
     val hex = value?.get("\$bytes")?.string ?: return null
     if (hex.length % 2 != 0) return null
     return ByteArray(hex.length / 2) { i ->
-        hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        hex.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: return null
     }
 }
 
@@ -37,6 +38,7 @@ data class ListTodosRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ListTodosRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val listId = row["listId"]?.string ?: return null
             val title = row["title"]?.string ?: return null
@@ -56,6 +58,8 @@ object SyncularSchemaQueries {
         /** Run the listTodos named query (SELECT-only). */
         fun listTodos(client: SyncularClient, listId: String): List<ListTodosRow> {
             val params = listOf(JsonValue.of(listId))
-            return client.query(listTodosSql, params).mapNotNull { ListTodosRow.fromRow(it) }
+            return client.query(listTodosSql, params).map { row ->
+                ListTodosRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("listTodos")))
+            }
         }
 }
