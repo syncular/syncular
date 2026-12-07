@@ -605,20 +605,20 @@ pub(crate) fn append_commit(
 ) -> Result<i64, AuthorityError> {
     let commit_seq = log_state(conn)?.max_seq + 1;
     // The reference `rowsLiveAfterDelete`.
-    let key = |change: &NewChange| (change.table.clone(), change.row_id.clone());
     let mut deleted = std::collections::HashSet::new();
     let mut live = std::collections::HashSet::new();
-    let mut last = std::collections::HashMap::new();
     for change in changes {
+        let row = (change.table.as_str(), change.row_id.as_str());
         if !change.upsert {
-            deleted.insert(key(change));
-        } else if deleted.contains(&key(change)) {
-            live.insert(key(change));
+            deleted.insert(row);
+            live.remove(&row);
+        } else if deleted.contains(&row) {
+            live.insert(row);
         }
-        last.insert(key(change), change.upsert);
     }
-    live.retain(|k| last.get(k) == Some(&true));
-    let leaves_tombstone = |change: &&NewChange| !change.upsert && !live.contains(&key(change));
+    let leaves_tombstone = |change: &&NewChange| {
+        !change.upsert && !live.contains(&(change.table.as_str(), change.row_id.as_str()))
+    };
     let floor = changes
         .iter()
         .filter(leaves_tombstone)

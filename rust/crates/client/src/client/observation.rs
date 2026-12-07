@@ -291,11 +291,7 @@ impl SyncClient {
             .local_revision()?
             .checked_add(1)
             .ok_or_else(|| "local revision exhausted u64".to_owned())?;
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO _syncular_meta(key, value) VALUES (?1, ?2)",
-                rusqlite::params![LOCAL_REVISION_KEY, revision.to_string()],
-            )
+        super::storage::meta_set(&self.conn, LOCAL_REVISION_KEY, &revision.to_string())
             .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))?;
         let status = batch.status.then(|| self.status_snapshot());
         let event = ClientChangeBatch {

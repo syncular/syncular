@@ -102,9 +102,7 @@ pub(super) fn query_connection(
         .filter(|(_, name)| *name != "_syncular_version" && !name.starts_with("_sync_"))
         .map(|(i, name)| (i, name.to_owned()))
         .collect();
-    let bound_refs: Vec<&dyn rusqlite::ToSql> =
-        bound.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
-    let mut sql_rows = stmt.query(bound_refs.as_slice())?;
+    let mut sql_rows = stmt.query(rusqlite::params_from_iter(&bound))?;
     let mut out = Vec::new();
     while let Some(row) = sql_rows.next()? {
         let mut record = Map::new();

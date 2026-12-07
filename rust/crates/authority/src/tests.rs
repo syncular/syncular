@@ -3265,10 +3265,23 @@ fn a_delete_and_a_recreate_in_one_commit_advance_past_each_other() {
         &[Some("t1"), Some("o1"), None, Some("again"), None],
         Some(0),
     );
-    let (status, ..) = client.push(&mut authority, "c2", vec![delete("tasks", "t1"), recreate]);
+    let (status, ..) = client.push(
+        &mut authority,
+        "c2",
+        vec![delete("tasks", "t1"), recreate.clone()],
+    );
     assert_eq!(status, PushStatus::Applied);
     assert_eq!(stored(&authority, "tasks", "t1").map(|row| row.0), Some(3));
     assert_eq!(tombstone(&authority, "tasks", "t1"), None);
+    let (status, ..) = client.push(
+        &mut authority,
+        "c3",
+        vec![delete("tasks", "t1"), recreate, delete("tasks", "t1")],
+    );
+    assert_eq!(status, PushStatus::Applied);
+    assert!(stored(&authority, "tasks", "t1").is_none());
+    assert_eq!(tombstone(&authority, "tasks", "t1"), Some(Some(6)));
+    assert_eq!(store::log_state(&authority.conn).unwrap().delete_floor, 6);
 }
 
 #[test]

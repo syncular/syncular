@@ -40,20 +40,15 @@ pub(crate) fn quote_ident(name: &str) -> String {
 /// previous-version module reads and writes the SAME records as the client
 /// instead of growing a parallel meta layer.
 pub(crate) fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT value FROM _syncular_meta WHERE key = ?1",
-        rusqlite::params![key],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
+    conn.prepare_cached("SELECT value FROM _syncular_meta WHERE key = ?1")?
+        .query_row([key], |row| row.get::<_, String>(0))
+        .optional()
 }
 
 pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO _syncular_meta (key, value) VALUES (?1, ?2)",
-        rusqlite::params![key, value],
-    )
-    .map(|_| ())
+    conn.prepare_cached("INSERT OR REPLACE INTO _syncular_meta (key, value) VALUES (?1, ?2)")?
+        .execute([key, value])
+        .map(|_| ())
 }
 
 pub(crate) fn meta_delete(conn: &Connection, key: &str) -> rusqlite::Result<()> {
@@ -643,17 +638,34 @@ impl SyncClient {
         version: i64,
         sealed: Option<&SealedRow>,
     ) -> Result<bool, String> {
-        #[cfg(feature = "bench-internals")]
-        let _phase = self.benchmark_phases.start(Phase::RowWrite);
         let table = self
             .schema
             .table(table_name)
             .ok_or_else(|| format!("unknown table {table_name:?}"))?;
-        let sql = self.insert_row_sql(full_table, table);
-        let mut stmt = self
-            .conn
-            .prepare_cached(&sql)
-            .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))?;
+        let mut stmt = self.prepare_row_write(full_table, table)?;
+        self.execute_row_write(&mut stmt, table, row, version, sealed)
+    }
+
+    pub(super) fn prepare_row_write(
+        &self,
+        full_table: &str,
+        table: &TableSchema,
+    ) -> Result<rusqlite::CachedStatement<'_>, String> {
+        self.conn
+            .prepare_cached(&self.insert_row_sql(full_table, table))
+            .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))
+    }
+
+    pub(super) fn execute_row_write(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+        table: &TableSchema,
+        row: &Row,
+        version: i64,
+        sealed: Option<&SealedRow>,
+    ) -> Result<bool, String> {
+        #[cfg(feature = "bench-internals")]
+        let _phase = self.benchmark_phases.start(Phase::RowWrite);
         let params = row
             .iter()
             .map(RowParam::Cell)
@@ -711,16 +723,14 @@ impl SyncClient {
         table: &TableSchema,
         row_id: &str,
     ) -> Result<bool, String> {
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {} WHERE {})",
+            visible_table(&table.name),
+            row_id_predicate(table)
+        );
         self.conn
-            .query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {} WHERE {})",
-                    visible_table(&table.name),
-                    row_id_predicate(table)
-                ),
-                rusqlite::params![row_id],
-                |row| row.get(0),
-            )
+            .prepare_cached(&sql)
+            .and_then(|mut stmt| stmt.query_row([row_id], |row| row.get(0)))
             .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))
     }
 

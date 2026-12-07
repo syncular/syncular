@@ -142,6 +142,9 @@ impl SyncClient {
                 details: Some(Value::Object(details)),
             }));
         }
+        let base = base_table(&table.name);
+        let visible = visible_table(&table.name);
+        let encrypted = table.has_encrypted_columns();
         let mut applied = 0u32;
         let (mut write, mut commit) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         let empty = Vec::new();
@@ -174,10 +177,17 @@ impl SyncClient {
                 if clear && self.clear_scope(table, effective, unit_id)? || !block.is_empty() {
                     batch.table(&table.name);
                 }
+                // Prepare on the first write to each table, then keep the statements
+                // for the block. The version guard can skip every visible write.
+                let mut insert_base = None;
+                let mut insert_visible = None;
+                let mut landed = false;
+                let invalid = |message| SectionError::Abort("sync.invalid_request".into(), message);
+                let storage = |message| SectionError::Abort("storage.failed".into(), message);
                 for (row_index, row) in block.iter().enumerate() {
                     let decrypted;
                     let mut sealed = None;
-                    let values = if table.has_encrypted_columns() {
+                    let values = if encrypted {
                         let mut values = row.values.clone();
                         sealed = crate::values::decrypt_segment_row(
                             table,
@@ -190,14 +200,24 @@ impl SyncClient {
                     } else {
                         &row.values
                     };
+                    let insert = match &mut insert_base {
+                        Some(insert) => insert,
+                        None => insert_base
+                            .insert(self.prepare_row_write(&base, table).map_err(invalid)?),
+                    };
                     if !self
-                        .write_base_row(&table.name, values, row.server_version, sealed.as_ref())
-                        .map_err(|message| {
-                            SectionError::Abort("sync.invalid_request".into(), message)
-                        })?
+                        .execute_row_write(
+                            insert,
+                            table,
+                            values,
+                            row.server_version,
+                            sealed.as_ref(),
+                        )
+                        .map_err(invalid)?
                     {
                         continue;
                     }
+                    landed = true;
                     if reconcile_pending {
                         changed_keys.push(
                             owned_sql_value(RowParam::Cell(&values[table.pk_index])).map_err(
@@ -206,19 +226,28 @@ impl SyncClient {
                         );
                     }
                     if mirror_visible {
-                        self.write_row(
-                            &visible_table(&table.name),
-                            &table.name,
+                        let insert = match &mut insert_visible {
+                            Some(insert) => insert,
+                            None => insert_visible
+                                .insert(self.prepare_row_write(&visible, table).map_err(storage)?),
+                        };
+                        self.execute_row_write(
+                            insert,
+                            table,
                             values,
                             row.server_version,
                             sealed.as_ref(),
                         )
-                        .map_err(|message| SectionError::Abort("storage.failed".into(), message))?;
+                        .map_err(storage)?;
                     }
                     let processed = u64::from(applied) + row_index as u64 + 1;
                     if processed.is_multiple_of(1024) {
                         self.progress.update(|p| p.rows_processed = processed);
                     }
+                }
+                drop((insert_base, insert_visible));
+                if landed {
+                    self.overlay_dirty.table(&table.name);
                 }
                 self.reconcile_import(table, &mut changed_keys, protected, reconcile_pending)
                     .map_err(|message| SectionError::Abort("storage.failed".into(), message))?;

@@ -344,15 +344,15 @@ impl SyncClient {
                 entry
             })
             .collect();
+        let ops_json = Value::Array(ops).to_string();
+        let now = self.clock_now_ms();
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT OR REPLACE INTO _syncular_outbox (commit_id, ops_json, created_at_ms, attempted) VALUES (?1, ?2, ?3, 0)",
-                rusqlite::params![
-                    commit.client_commit_id,
-                    Value::Array(ops).to_string(),
-                    self.clock_now_ms()
-                ],
             )
+            .and_then(|mut statement| {
+                statement.execute(rusqlite::params![commit.client_commit_id, ops_json, now])
+            })
             .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))?;
         for operation in &commit.ops {
             let Some(values) = &operation.values else {
@@ -631,12 +631,15 @@ impl SyncClient {
                         .into(),
                 );
             }
-            let mut ops = Vec::with_capacity(mutations.len());
+            let mut ops: Vec<OutboxOp> = Vec::with_capacity(mutations.len());
             // §7.1: a patch reads the row as the commit's earlier operations
             // leave it: the values an earlier upsert wrote, or None after an
             // earlier delete. A patch changes neither presence nor a scope
             // column, so it records nothing.
-            let mut staged: HashMap<(String, String), Option<Map<String, Value>>> = HashMap::new();
+            let tracks_patch_bases = mutations
+                .iter()
+                .any(|op| matches!(op, Mutation::Patch { .. }));
+            let mut staged: HashMap<(String, String), usize> = HashMap::new();
             for mutation in mutations {
                 match mutation {
                     Mutation::Patch {
@@ -650,7 +653,9 @@ impl SyncClient {
                             .ok_or_else(|| "sync.unknown_table".to_owned())?;
                         let values = normalize_values_casing(schema_table, values)?;
                         let row_id = render_row_id_json(values.get(&schema_table.primary_key))?;
-                        let base = staged.get(&(table.clone(), row_id.clone()));
+                        let base = staged
+                            .get(&(table.clone(), row_id.clone()))
+                            .map(|&index| &ops[index].values);
                         ops.push(self.prepare_patch(
                             &table,
                             &row_id,
@@ -686,7 +691,9 @@ impl SyncClient {
                         // visible replica at call time, before this batch
                         // applies anything.
                         let insert = !self.visible_row_exists(schema_table, &row_id)?;
-                        staged.insert((table.clone(), row_id.clone()), Some(values.clone()));
+                        if tracks_patch_bases {
+                            staged.insert((table.clone(), row_id.clone()), ops.len());
+                        }
                         ops.push(OutboxOp {
                             upsert: true,
                             table,
@@ -711,7 +718,9 @@ impl SyncClient {
                                 .to_owned()
                                 .into());
                         }
-                        staged.insert((table.clone(), row_id.clone()), None);
+                        if tracks_patch_bases {
+                            staged.insert((table.clone(), row_id.clone()), ops.len());
+                        }
                         ops.push(OutboxOp {
                             upsert: false,
                             table,

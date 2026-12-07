@@ -5617,6 +5617,164 @@ fn benchmark_scoped_overlay() {
 }
 
 #[test]
+#[ignore = "manual release-mode client hot-path benchmark"]
+fn benchmark_client_hot_paths() {
+    use std::time::Instant;
+
+    let schema = json!({"version": 1, "tables": [{
+        "name": "authority", "primaryKey": "id", "scopes": [{"pattern": "actor:{actor_id}"}],
+        "columns": [
+            {"name": "id", "type": "string", "nullable": false},
+            {"name": "actor_id", "type": "string", "nullable": false},
+            {"name": "title", "type": "string", "nullable": false}
+        ],
+        "indexes": [{"name": "authority_actor_row", "columns": ["actor_id", "id"], "unique": false}]
+    }]});
+    let limits = ClientLimits {
+        authority_reads: vec![serde_json::from_value(actor_query(
+            "titles",
+            "SELECT id, title AS label FROM authority WHERE actor_id = ? ORDER BY id LIMIT 20",
+            json!({"authority": ["actor_id", "id", "title"]}),
+        ))
+        .unwrap()],
+        ..Default::default()
+    };
+    let tables = ["authority".to_owned()];
+    let effective = [("actor_id".to_owned(), vec!["a".to_owned()])];
+    let request = [(
+        "titles".to_owned(),
+        Map::from_iter([("actorId".to_owned(), json!("a"))]),
+    )];
+    let values = |id: usize| {
+        Map::from_iter([
+            ("id".to_owned(), json!(format!("row-{id:05}"))),
+            ("actor_id".to_owned(), json!("a")),
+            ("title".to_owned(), json!("benchmark title")),
+        ])
+    };
+
+    let mut samples = [[0.0; 7]; 5];
+    for run in 0..8 {
+        let mut client = SyncClient::new("perf".into(), &schema, limits.clone()).unwrap();
+        let table = client.schema.table("authority").unwrap().clone();
+        let segment = RowsSegment {
+            table: table.name.clone(),
+            schema_version: 1,
+            columns: table.wire_columns.clone(),
+            blocks: (0..25)
+                .map(|block| {
+                    (0..1_000)
+                        .map(|row| ssp2::segment::SegmentRow {
+                            server_version: 1,
+                            values: vec![
+                                Some(ColumnValue::String(format!(
+                                    "row-{:05}",
+                                    block * 1_000 + row
+                                ))),
+                                Some(ColumnValue::String("a".into())),
+                                Some(ColumnValue::String("benchmark title".into())),
+                            ],
+                        })
+                        .collect()
+                })
+                .collect(),
+        };
+        let commits: Vec<Vec<_>> = (0..500)
+            .map(|commit| {
+                (commit * 10..commit * 10 + 10)
+                    .map(|id| {
+                        let row_id = format!("row-{id:05}");
+                        ssp2::model::Change {
+                            table_index: 0,
+                            op: Op::Upsert,
+                            row_version: 2,
+                            scopes: vec![("actor_id".into(), "a".into())],
+                            row: Some(
+                                encode_row_json(&table, &row_id, &values(id), &client.encryption)
+                                    .unwrap(),
+                            ),
+                            row_id,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let started = Instant::now();
+        assert_eq!(
+            client
+                .apply_segment(&table, &segment, true, &effective, "")
+                .ok(),
+            Some(25_000)
+        );
+        let bootstrap = started.elapsed();
+        client.drain_change_batches();
+
+        let started = Instant::now();
+        for (index, changes) in commits.iter().enumerate() {
+            client
+                .apply_commit_frame(&tables, changes, index as i64 + 2)
+                .unwrap();
+        }
+        let replay = started.elapsed();
+        client.drain_change_batches();
+
+        let started = Instant::now();
+        for _ in 0..2_000 {
+            let rows = client.query("SELECT id, title AS label, _sync_version AS version FROM authority WHERE id >= 'row-00000' ORDER BY id LIMIT 20", &[]).unwrap();
+            assert_eq!(rows.len(), 20);
+            assert_eq!(rows[0]["version"], 2);
+        }
+        let query = started.elapsed();
+
+        client.begin_security_preflight().unwrap();
+        let started = Instant::now();
+        for _ in 0..2_000 {
+            assert_eq!(
+                client.authority_read(&request).unwrap().results[0]
+                    .rows
+                    .len(),
+                20
+            );
+        }
+        let authority = started.elapsed();
+
+        client.drain_change_batches();
+        let mutations: Vec<_> = (25_000..25_500)
+            .map(|id| Mutation::Upsert {
+                table: table.name.clone(),
+                values: values(id),
+                base_version: None,
+            })
+            .collect();
+        let started = Instant::now();
+        for mutation in mutations {
+            client.mutate(vec![mutation]).unwrap();
+            assert_eq!(client.drain_change_batches().len(), 1);
+        }
+        let mutate = started.elapsed();
+
+        if run > 0 {
+            for (samples, duration) in samples
+                .iter_mut()
+                .zip([bootstrap, replay, mutate, query, authority])
+            {
+                samples[run - 1] = duration.as_secs_f64() * 1_000.0;
+            }
+        }
+    }
+    for (name, mut samples) in ["bootstrap", "replay", "mutate", "query", "authority"]
+        .into_iter()
+        .zip(samples)
+    {
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "{name}: {:.3} ms median, {:.3}–{:.3} ms range",
+            samples[3], samples[0], samples[6]
+        );
+    }
+}
+
+#[test]
 fn released_context_discards_in_flight_ack_and_server_rows() {
     for barrier in [
         "preflight",

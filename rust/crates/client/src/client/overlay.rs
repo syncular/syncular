@@ -182,11 +182,8 @@ impl SyncClient {
 
     pub(super) fn has_acknowledged_rows(&self) -> Result<bool, String> {
         self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM _syncular_acked_rows)",
-                [],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT 1 FROM _syncular_acked_rows LIMIT 1")
+            .and_then(|mut statement| statement.exists([]))
             .map_err(|error| Self::sqlite_failure(&self.storage_failure, error))
     }
 
@@ -195,6 +192,9 @@ impl SyncClient {
         rows: Option<&HashSet<(&str, &str)>>,
         tables: Option<&BTreeSet<&str>>,
     ) -> Result<Vec<OutboxOp>, String> {
+        if rows.is_some() && !self.has_acknowledged_rows()? {
+            return Ok(Vec::new());
+        }
         let keys = rows.map(|rows| serde_json::to_string(&rows).expect("row keys"));
         let mut statement = self
             .conn
