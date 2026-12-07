@@ -934,9 +934,12 @@ impl SyncClient {
         let applied = (|| {
             let mut batch = ChangeAccumulator::default();
             self.record_commit_changes(&mut batch, tables, changes);
+            let storage_failed = |message| TransportError::new("storage.failed", message);
+            let has_acknowledged =
+                !changes.is_empty() && self.has_acknowledged_rows().map_err(storage_failed)?;
             // §7.1 chained base: a change names the version an acknowledged own
             // commit wrote; pending upserts chained on it move to that version.
-            for change in changes {
+            for change in changes.iter().filter(|_| has_acknowledged) {
                 let Some(table) = tables.get(change.table_index as usize) else {
                     continue;
                 };
@@ -953,6 +956,9 @@ impl SyncClient {
                     .map(|op| serde_json::from_str::<CommitOperation>(op).map(OutboxOp::from))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| TransportError::new("storage.failed", "sync.local_corrupt: invalid acknowledged operation".to_owned()))?;
+                if acknowledged.is_empty() {
+                    continue;
+                }
                 for index in 0..self.outbox.len() {
                     if !self.outbox[index]
                         .ops
@@ -1019,9 +1025,11 @@ impl SyncClient {
                             .and_then(|mut statement| statement.execute(rusqlite::params![table, change.row_id, sequence]))
                             .map_err(storage_failed)?;
                     }
-                    self.conn.prepare_cached("DELETE FROM _syncular_acked_rows WHERE tbl=?1 AND id=?2 AND commit_seq<=?3")
-                        .and_then(|mut statement| statement.execute(rusqlite::params![table, change.row_id, sequence]))
-                        .map_err(storage_failed)?;
+                    if has_acknowledged {
+                        self.conn.prepare_cached("DELETE FROM _syncular_acked_rows WHERE tbl=?1 AND id=?2 AND commit_seq<=?3")
+                            .and_then(|mut statement| statement.execute(rusqlite::params![table, change.row_id, sequence]))
+                            .map_err(storage_failed)?;
+                    }
                 }
             }
             self.apply_commit_changes(tables, changes)?;

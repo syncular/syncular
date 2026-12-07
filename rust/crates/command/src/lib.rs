@@ -1441,7 +1441,7 @@ pub fn dispatch<T: Transport>(
             let tables: Vec<&str> = parsed.owner.as_ref().map_or_else(Vec::new, |(_, tables)| {
                 tables.iter().map(String::as_str).collect()
             });
-            let read = need_client(client)?
+            let mut read = need_client(client)?
                 .snapshot_read(
                     &syncular_client::SnapshotReadRequest {
                         statements: parsed
@@ -1459,7 +1459,16 @@ pub fn dispatch<T: Transport>(
                     }),
                 )
                 .map_err(read_command_error)?;
-            serde_json::to_value(read).map_err(|error| client_err(error.to_string()))
+            let queries = std::mem::take(&mut read.queries);
+            let mut result =
+                serde_json::to_value(read).map_err(|error| client_err(error.to_string()))?;
+            result["queries"] = Value::Array(
+                queries
+                    .into_iter()
+                    .map(|rows| Value::Array(rows.into_iter().map(Value::Object).collect()))
+                    .collect(),
+            );
+            Ok(result)
         }
         "previousVersionSnapshot" | "previous_version_snapshot" => {
             let spec = parse_previous_version_snapshot_spec(params)?;

@@ -550,7 +550,8 @@ impl SyncClient {
                 row_id: row_id.clone(),
                 kind: ["retained", "acknowledged", "pending"][*kind],
             }));
-            let ids: Vec<String> = ids.into_iter().map(|(id, _)| id).collect();
+            let ids = serde_json::to_string(&ids.into_iter().map(|(id, _)| id).collect::<Vec<_>>())
+                .expect("intent ids serialize");
             let columns: Vec<&str> =
                 std::iter::once(table.primary_key.as_str())
                     .chain(reads.iter().map(String::as_str).filter(|column| {
@@ -572,15 +573,13 @@ impl SyncClient {
             let key = quote_ident(&table.primary_key);
             let mut statement = self
                 .conn
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "SELECT CAST({key} AS TEXT),{physical} FROM {} \
                      WHERE CAST({key} AS TEXT) IN (SELECT value FROM json_each(?1))",
                     base_table(name),
                 ))
                 .map_err(authority_stored)?;
-            let mut rows = statement
-                .query([serde_json::to_string(&ids).expect("intent ids serialize")])
-                .map_err(authority_stored)?;
+            let mut rows = statement.query([&ids]).map_err(authority_stored)?;
             let mut bases = Vec::new();
             while let Some(row) = rows.next().map_err(authority_stored)? {
                 let id = row.get::<_, String>(0).map_err(authority_stored)?;
@@ -633,9 +632,7 @@ impl SyncClient {
                     .collect::<Vec<_>>()
                     .join(","),
             ));
-            params.push(Value::from(
-                serde_json::to_string(&ids).expect("intent ids serialize"),
-            ));
+            params.push(Value::from(ids));
             params.push(Value::from(
                 Value::from_iter(bases.into_iter().map(|(_, row)| row)).to_string(),
             ));
