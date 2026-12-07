@@ -1,5 +1,16 @@
-use super::*;
+use super::outbox::OUTBOX_INCOMPATIBLE_CODE;
+use super::storage::meta_get;
+use super::windows::save_unit;
+use super::{SyncClient, LOCAL_SCHEMA_VERSION_KEY, LOG_EPOCH_KEY};
+use crate::api::{
+    ClientError, ClientLimits, CommitOutcomeStatus, LeaseState, Mutation, SyncOutcome, UnitRecord,
+    UnitScopes, UnitStatus,
+};
+use crate::previous_version::PreviousVersionReadSpec;
+use rusqlite::Connection;
+use serde_json::Map;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 
 fn previous_version_schema(version: i32) -> Value {
     json!({

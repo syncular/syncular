@@ -1,8 +1,49 @@
-use super::*;
+use super::authority_reads::validate_authority_reads;
+use super::blobs::blob_id_for;
+use super::local_data::{
+    decode_local_rebootstrap_receipt, encode_local_rebootstrap_receipt, MAX_JS_SAFE_INTEGER,
+};
+use super::observation::ChangeAccumulator;
+use super::outbox::{OutboxOp, INVALID_STORED_VALUES_REASON, OUTBOX_INCOMPATIBLE_CODE};
+use super::pull::{SectionError, SectionStart};
+use super::schema_reset::{read_local_schema_version, schema_marker_read_failure};
+#[cfg(test)]
+use super::snapshots::SNAPSHOT_READ_HOOK;
+use super::snapshots::{FileQuerySnapshotReader, SnapshotReadRequest, SnapshotStatement};
+use super::storage::{
+    base_table, meta_get, replica_cursor, row_id_predicate, visible_table, RowParam,
+    LOCAL_REVISION_KEY, REPLICA_CURSOR_KEY, SCHEMA_FLOOR_KEY,
+};
+use super::windows::{save_unit, scope_pairs};
+use super::{SyncClient, LOG_EPOCH_KEY};
+use crate::api::{
+    AuthorityQuery, ClientError, ClientLimits, CommitDelivery, CommitOperation,
+    CommitOperationOutcome, CommitOutcomeQuery, CommitOutcomeResolution, CommitOutcomeStatus,
+    ConflictRecord, LocalDataPurgeInput, LocalDataPurgeResult, LocalDataPurgeTarget,
+    LocalDataRebootstrapInput, LocalDataRebootstrapResult, Mutation, QueryOwner, QueryReadFailure,
+    RealtimePolicy, RealtimeState, RejectionRecord, ResolveCommitOutcomeInput, SchemaFloor,
+    SyncIntent, SyncOutcome, SyncReport, UnitCatchup, UnitRecord, UnitScopes, UnitStatus,
+    WindowBase, WindowCoverage, MAX_DIAGNOSTIC_QUERY_FAILURES, REALTIME_UNAVAILABLE_CODE,
+};
 use crate::native_transport::HostTransport;
+use crate::schema::{parse_schema_json, TableSchema};
+use crate::transport::{BlobDownload, SegmentRequest, Transport, TransportError};
 use crate::values::encode_row_json;
+use crate::values::{bytes_to_hex, column_value_to_json, json_to_column_value};
 use crate::BlobUploadGrant;
+use crate::ProgressState;
+use rusqlite::Connection;
 use serde_json::json;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use ssp2::decode::WIRE_VERSION;
+use ssp2::model::{
+    Frame, LiveStatus, MediaType, Message, MsgKind, Op, OpResult, PushStatus, SubStatus,
+};
+use ssp2::primitives::RawJson;
+use ssp2::segment::{ColumnValue, RowsSegment};
+use ssp2::{decode_message, encode_message};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// One authority query over the `authority` table, keyed by `actorId`.
 fn actor_query(name: &str, sql: &str, reads: Value) -> Value {

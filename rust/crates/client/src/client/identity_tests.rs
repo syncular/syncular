@@ -1,8 +1,12 @@
 //! §1.5 client identity: a refused id surfaces its recommended action, and a
 //! rotated id persists into the next request.
-use super::*;
+use super::storage::CLIENT_ID_KEY;
+use super::{SyncClient, LOG_EPOCH_KEY};
+use crate::api::{ClientLimits, SyncOutcome, UnitScopes};
 use crate::native_transport::HostTransport;
+use crate::transport::{SegmentRequest, Transport, TransportError};
 use serde_json::json;
+use ssp2::model::Frame;
 
 fn client() -> SyncClient {
     SyncClient::new(

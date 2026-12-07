@@ -1,9 +1,42 @@
-use super::*;
-use crate::schema::{LocalProjection, ProjectionType};
+use super::encryption::SECURITY_PREFLIGHT_REQUIRED_CODE;
+use super::observation::ChangeAccumulator;
+use super::storage::{quote_ident, visible_table};
+use super::SyncClient;
+use crate::api::ClientError;
+#[cfg(test)]
+use crate::api::{ClientLimits, LocalDataPurgeInput, LocalDataPurgeTarget, Mutation};
+use crate::schema::{LocalProjection, ProjectionType, TableSchema};
+use rusqlite::types::Value as SqlValue;
+use serde_json::{json, Map, Value};
+use ssp2::primitives::{parse_json_document, I64_SAFE_MAX as MAX_COUNTER};
+use std::collections::{BTreeMap, BTreeSet};
+
+const FTS_SOURCE_ID_COLUMN: &str = "_syncular_source_id";
+
+impl SyncClient {
+    fn create_fts_storage(
+        &self,
+        name: &str,
+        columns: &str,
+        tokenize: &str,
+        options: &str,
+    ) -> Result<(), String> {
+        let tokenizer = tokenize.replace('\'', "''");
+        let sql = format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS {} USING fts5({} UNINDEXED, {columns}, tokenize='{tokenizer}'{options})",
+            quote_ident(name),
+            quote_ident(FTS_SOURCE_ID_COLUMN),
+        );
+        self.conn
+            .execute(&sql, [])
+            .map_err(|error| format!("cannot create local FTS5 projection {name:?}: {error}"))?;
+        let mapping = quote_ident(&format!("_syncular_fts_{name}"));
+        self.stored(self.conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {mapping}(id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE)")))
+    }
+}
 
 const REGISTRY: &str = "_syncular_local_projections";
 const PENDING: &str = "_syncular_projection_pending";
-use ssp2::primitives::{parse_json_document, I64_SAFE_MAX as MAX_COUNTER};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

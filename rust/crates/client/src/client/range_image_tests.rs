@@ -1,7 +1,18 @@
 //! §5.3 range images, §5.6 applied-segment rule and the §5.3 client memory
 //! bound, driven through whole rounds against a scripted server.
-use super::*;
+use super::windows::{applied_rows, record_applied_rows, save_unit};
+use super::{SyncClient, LOG_EPOCH_KEY};
+use crate::api::{ClientLimits, SyncOutcome, UnitRecord, UnitScopes};
+use crate::transport::{SegmentRequest, Transport, TransportError};
+use crate::values::bytes_to_hex;
+use rusqlite::Connection;
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use ssp2::decode::WIRE_VERSION;
+use ssp2::model::{Frame, LiveStatus, MediaType, Message, MsgKind, SubStatus};
+use ssp2::primitives::RawJson;
+use ssp2::{decode_message, encode_message};
+use std::collections::BTreeMap;
 
 fn client() -> SyncClient {
     let schema = json!({"version":1,"tables":[{"name":"tasks","primaryKey":"id","columns":[
