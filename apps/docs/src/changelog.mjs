@@ -17,6 +17,17 @@
 export const changelog = [
   {
     date: '2026-12-07',
+    title: 'Generated native query runners fail on row decode errors',
+    body: 'Generated Swift, Kotlin, and Dart query runners throw when a query result row fails to decode instead of dropping the row. Swift and Kotlin throw with code `client.query_result_decode_failed` and `details.query`; Dart throws `FormatException`.',
+    links: [
+      {
+        href: '/tooling-queries/',
+        label: 'Named queries',
+      },
+    ],
+  },
+  {
+    date: '2026-12-07',
     title: 'Native client shutdown wakes blocked polls',
     body: 'Closing a Swift or Kotlin client wakes its event and header polls and releases commands waiting for headers. The C ABI exposes syncular_client_begin_close so a binding can wake its polls before releasing the handle.',
     links: [

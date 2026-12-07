@@ -1,5 +1,59 @@
 # Syncular release notes
 
+## 0.112.0 release notes
+
+**Native client shutdown wakes blocked polls.** `rust/ffi.h` and `syncular-ffi`
+add `syncular_client_begin_close` so bindings wake indefinite event and header
+waits, release commands waiting for headers, and drain in-flight calls before
+freeing the handle. Every `extern "C"` entry point contains Rust panics. Swift
+and Kotlin bindings call `syncular_client_begin_close` on close, block while
+idle on headers, and cap event waits at 200 ms so `pause()` stops the event
+pump. Swift guards handle state with one lock.
+
+**Generated native query runners fail on row decode errors.** Dart query
+runners throw `FormatException` on missing or invalid result columns. Swift
+throws `SyncularError` and Kotlin throws `SyncularException`, both with code
+`client.query_result_decode_failed` and `details.query`.
+
+**Server, crypto, and adapter fixes.** Blob downloads authorize before checking
+object existence. Scope erasure holds the partition write lock through blob
+reference checks and deletion. Erased conflicts replay through older schema
+windows and expose an empty row map on both client cores. Write validator
+server-owned outputs run through push admission checks. `PostgresFanout` wakes
+with `wakeBehind` and resets listener state after listen failures. Realtime
+bounds acknowledgment cursors and releases empty presence partitions; Workers
+tightens `/realtime` and `admin.path` route matching; Admin SSE streams clean
+up subscriptions on abort; SigV4 deduplicates mixed-case headers; and
+`@syncular/server` removes `Buffer` usage. `@syncular/crypto` rejects low-order
+X25519 shared secrets and invalid key lengths, and both cores validate
+decrypted `blob_ref` values against the canonical codec. SQLite adapters accept
+leading empty statements across Rust and TypeScript, and Rust query guards
+preserve non-reserved column aliases.
+
+**Client and codec performance.** Both row codecs borrow transient wire bytes
+and write rows directly into segment blocks; Rust validates JSON with a discard
+visitor instead of building a `serde_json::Value` tree. On an Apple M5 Pro,
+Rust SSP2 25,000-row JSON segment encoding fell from 1.073 to 0.438 ms and
+decoding from 11.970 to 5.532 ms; Rust 25,000-row segment apply fell from
+38.071 to 25.671 ms and 500-commit replay from 21.559 to 18.427 ms. The
+TypeScript client caches upsert SQL, skips empty-journal overlay queries during
+commit apply, avoids parameter array copies when no boolean is present, and
+evicts only the oldest cached statement in the WASM adapter; `bench:ci`
+25,000-row rows-lane bootstrap rose from 227,462 to 288,689 rows/s while
+keeping the raw own-JS bundle at 174.1 KiB.
+
+**Rust and Tauri dependency updates.** Bumped `rusqlite` to `0.43` across the
+Rust and Tauri workspaces, `serde_json` to `1.0.157` (fixing
+`RUSTSEC-2026-0649`), `pin-project-lite` to `0.2.19`, `uuid` to `1.29.3`,
+`ureq` to `3.5.2`, `yrs` to `0.28.2`, `js-sys` to `0.3.107`, `tauri` to
+`2.13.0`, and `tauri-plugin`/`tauri-build` to `2.8.0`.
+
+**Upgrading.** Regenerate Swift, Kotlin, and Dart query files with
+`syncular generate` to pick up decode-failure exceptions. The TypeScript client
+now writes new `_sync_sealed` envelopes as base64 strings while continuing to
+reveal byte-array envelopes from earlier replicas. The wire protocol and
+multi-tab protocol (version 18) are unchanged.
+
 ## 0.111.2 release notes
 
 `syncular-client` 0.111.1 did not compile in a crate that depends on it with
