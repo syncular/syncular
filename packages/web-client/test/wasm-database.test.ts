@@ -37,6 +37,26 @@ test('SQL without parameters may hold several statements', async () => {
   db.close();
 });
 
+test('exec steps through discarded results and binds boolean parameters', async () => {
+  const db = await openWasmDatabase();
+  try {
+    db.exec('CREATE TABLE t(x INTEGER)');
+    db.exec('INSERT INTO t VALUES (?), (?) RETURNING x', [false, true]);
+    expect(db.query('SELECT x, typeof(x) AS type FROM t ORDER BY x')).toEqual([
+      { x: 0, type: 'integer' },
+      { x: 1, type: 'integer' },
+    ]);
+    const sql =
+      'SELECT CASE WHEN x THEN abs(-9223372036854775808) ELSE 0 END FROM t';
+    expect(() => db.exec(sql)).toThrow('integer overflow');
+    expect(() => db.exec(`${sql} WHERE x >= ?`, [false])).toThrow(
+      'integer overflow',
+    );
+  } finally {
+    db.close();
+  }
+});
+
 test('a read-only query allows leading empty statements', async () => {
   const db = await openWasmDatabase();
   try {
@@ -50,13 +70,24 @@ test('a read-only query allows leading empty statements', async () => {
   }
 });
 
-test('statements beyond the cache bound still run and re-prepare', async () => {
+test('a full statement cache evicts only the oldest statement', async () => {
   const db = await openWasmDatabase();
-  for (let i = 0; i < 300; i++) {
-    expect(db.query(`SELECT ${i} AS n WHERE ?`, [1])).toEqual([{ n: i }]);
+  try {
+    for (let i = 0; i <= 128; i++) {
+      expect(db.query(`SELECT ${i} AS n WHERE ?`, [1])).toEqual([{ n: i }]);
+    }
+    expect(
+      db.query(
+        "SELECT count(*) AS n FROM sqlite_stmt WHERE sql LIKE 'SELECT % AS n WHERE ?'",
+      ),
+    ).toEqual([{ n: 128 }]);
+    expect(
+      db.query("SELECT sql FROM sqlite_stmt WHERE sql='SELECT 0 AS n WHERE ?'"),
+    ).toEqual([]);
+    expect(db.query('SELECT 0 AS n WHERE ?', [1])).toEqual([{ n: 0 }]);
+  } finally {
+    db.close();
   }
-  expect(db.query('SELECT 0 AS n WHERE ?', [1])).toEqual([{ n: 0 }]);
-  db.close();
 });
 
 test('sqlite-wasm meets the SQLite 3.38 floor of the TypeScript core', async () => {

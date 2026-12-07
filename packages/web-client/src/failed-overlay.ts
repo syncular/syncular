@@ -5,7 +5,7 @@ import {
   OUTBOX_TABLE,
 } from './local-tables';
 import { localStateCorrupt } from './errors';
-import type { ClientDatabase } from './database';
+import type { ClientDatabase, SqlValue } from './database';
 import type {
   CompiledClientSchema,
   CompiledClientTable,
@@ -199,6 +199,12 @@ export function uniqueConflicts(
 /** Exact row keys are JSON [table,id]; table scopes include unique-key peers. */
 export type OverlayScope = readonly string[];
 
+export function overlayKey(
+  ...parts: [table: SqlValue | undefined, rowId?: SqlValue | undefined]
+): string {
+  return JSON.stringify(parts);
+}
+
 function retainedRows(
   db: ClientDatabase,
   scope?: OverlayScope,
@@ -233,7 +239,7 @@ export function restoreFailedBases(
   }
   const seen = new Set<string>();
   for (const row of rows) {
-    const key = JSON.stringify([row.tbl, row.id]);
+    const key = overlayKey(row.tbl, row.id);
     if (seen.has(key)) continue;
     seen.add(key);
     // §7.4.4: a retained row whose table the current schema removed has no
@@ -358,7 +364,7 @@ export function dropFailedRows(
     db,
     schema,
     dropped.flatMap((commit) =>
-      commit.operations.map((op) => JSON.stringify([op.table, op.rowId])),
+      commit.operations.map((op) => overlayKey(op.table, op.rowId)),
     ),
   );
   for (const id of ids) {

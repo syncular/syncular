@@ -132,6 +132,68 @@ test('a rows block without retained rows writes nothing to the journal', async (
   db.close();
 });
 
+test('a stale rows upsert skips constraints and insert triggers', async () => {
+  const db = setup();
+  try {
+    await apply(db, 'coded', rows);
+    db.exec(
+      `CREATE TRIGGER forbid_code BEFORE INSERT ON coded
+       WHEN NEW.code = 'B' BEGIN SELECT RAISE(ABORT, 'unexpected insert'); END`,
+    );
+    // Both would collide with b's unique key if SQLite tried to write them.
+    await apply(db, 'coded', [['a', 'p1', 'B']], 3);
+    await apply(db, 'coded', [['a', 'p1', 'B']], 2);
+    expect(
+      db.query('SELECT code,_sync_version FROM coded WHERE id=?', ['a']),
+    ).toEqual([{ code: 'A', _sync_version: 3 }]);
+    await apply(db, 'coded', [['a', 'p1', 'A4']], 4);
+    expect(
+      db.query('SELECT code,_sync_version FROM coded WHERE id=?', ['a']),
+    ).toEqual([{ code: 'A4', _sync_version: 4 }]);
+  } finally {
+    db.close();
+  }
+});
+
+test('a rows block records retained intent created by a progress listener', async () => {
+  const db = setup();
+  try {
+    const table = schema.tables.get('items')!;
+    const values = Array.from({ length: 1024 }, (_, index) => [
+      String(index),
+      'p1',
+      'server',
+    ]);
+    await drive(
+      applyRowsSegment(
+        db,
+        schema,
+        table,
+        {
+          table: table.name,
+          schemaVersion: 1,
+          columns: table.columns,
+          blocks: [values.map((row) => ({ serverVersion: 3, values: row }))],
+        },
+        {
+          clearFirst: false,
+          effective: { project_id: ['p1'] },
+          owners: () => [],
+          onProgress: () => {
+            if (!db.query('SELECT 1 FROM _syncular_failed_rows').length)
+              retain(db, 'items', '0', 'local');
+          },
+        },
+      ),
+    );
+    expect(db.baseWrites).toEqual([
+      [JSON.stringify({ id: '0', project_id: 'p1', code: 'server' }), 3],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test('a unique collision with a row that has no retained row is recorded without a base write', async () => {
   const db = setup();
   retain(db, 'coded', 'local-1', 'B');

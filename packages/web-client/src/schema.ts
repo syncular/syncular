@@ -736,7 +736,23 @@ export function resetLocalReplica(
   return [...schema.tables.keys()].filter((name) => !kept.tables.has(name));
 }
 
+const upsertStatements = new WeakMap<CompiledClientTable, string>();
+
+export function upsertClause(
+  names: readonly string[],
+  primaryKey: string,
+): string {
+  const updates = names
+    .filter((name) => name !== primaryKey)
+    .map((name) => `${name}=excluded.${name}`)
+    .join(', ');
+  return `ON CONFLICT(${primaryKey})DO UPDATE SET ${updates}`;
+}
+
 function upsertSql(table: CompiledClientTable): string {
+  const cached = upsertStatements.get(table);
+  if (cached !== undefined) return cached;
+  const target = quoteIdent(table.name);
   const names = [
     ...table.columns.map((column) => quoteIdent(column.name)),
     quoteIdent(SYNC_VERSION_COLUMN),
@@ -745,11 +761,9 @@ function upsertSql(table: CompiledClientTable): string {
       : []),
   ];
   const placeholders = names.map(() => '?').join(', ');
-  const updates = names
-    .filter((name) => name !== quoteIdent(table.primaryKey))
-    .map((name) => `${name}=excluded.${name}`)
-    .join(', ');
-  return `INSERT INTO ${quoteIdent(table.name)}(${names.join(', ')})VALUES(${placeholders})ON CONFLICT(${quoteIdent(table.primaryKey)})DO UPDATE SET ${updates}`;
+  const sql = `INSERT INTO ${target}(${names.join(', ')})VALUES(${placeholders})${upsertClause(names, quoteIdent(table.primaryKey))}`;
+  upsertStatements.set(table, sql);
+  return sql;
 }
 
 export function upsertLocalRow(
@@ -759,13 +773,11 @@ export function upsertLocalRow(
   syncVersion: number,
   sealed?: SealedRow,
 ): void {
-  db.exec(upsertSql(table), [
-    ...values.map(toSqlValue),
-    syncVersion,
-    ...(table.hasEncryptedColumns
-      ? [sealed?.keyId ?? null, sealed?.envelopes ?? null]
-      : []),
-  ]);
+  const params = values.map(toSqlValue);
+  params.push(syncVersion);
+  if (table.hasEncryptedColumns)
+    params.push(sealed?.keyId ?? null, sealed?.envelopes ?? null);
+  db.exec(upsertSql(table), params);
 }
 
 // ---------------------------------------------------------------------------
