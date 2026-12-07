@@ -5,7 +5,7 @@
 #
 # Steps:
 #   1. Verify the vendored C header is byte-identical to rust/ffi.h (drift = fail).
-#   2. Build the lean libsyncular dylib (default features) for THIS mac.
+#   2. Build the libsyncular dylib with native transport for this Mac.
 #   3. Copy it into vendor/ where Package.swift's linker search path points.
 #   4. `swift build` + `swift test` against it, with the loader pointed at vendor/.
 #
@@ -53,8 +53,8 @@ echo "== swiftc parses the typegen goldens =="
 ( cd "${V2_DIR}" && SYNCULAR_NATIVE_GOLDENS=swift bun test --timeout 120000 \
     packages/typegen/test/golden-queries.test.ts -t 'native toolchains' )
 
-echo "== build libsyncular (lean, this mac) =="
-( cd "${RUST_DIR}" && cargo build -p syncular-ffi )
+echo "== build libsyncular (native transport, this mac) =="
+( cd "${RUST_DIR}" && cargo build -p syncular-ffi --features native-transport )
 
 case "$(uname -s)" in
   Darwin) LIB="libsyncular.dylib" ;;
@@ -120,13 +120,9 @@ else
 fi
 
 # -- example: the todo demo (SwiftUI window + terminal) -----------------------
-# Build the example so it can't rot. It needs the NATIVE-TRANSPORT dylib (the
-# demo talks to a real server), so we build that variant and vendor it into
-# example/vendor (the wrapper's own tests above use the lean dylib). Build only
-# — running the SwiftUI window / the end-to-end sync is a documented manual
-# recipe (example/README.md), not a headless gate step.
-echo "== build example (native-transport dylib) =="
-( cd "${RUST_DIR}" && cargo build -p syncular-ffi --features native-transport )
+# The example links the same native-transport dylib as the tests.
+# The example README covers running its SwiftUI window and syncing with a server.
+echo "== vendor the native core for the example =="
 mkdir -p "${SWIFT_DIR}/example/vendor"
 cp "${LIB_SRC}" "${SWIFT_DIR}/example/vendor/${LIB}"
 echo "ok: vendored native-transport ${LIB} into example/vendor"

@@ -74,7 +74,7 @@ export class NodeClientDatabase implements ClientDatabase {
   }
 
   queryReadOnly(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
-    const statement = prepareReadOnly(sql, () => {
+    const statement = prepareReadOnly(sql, (sql) => {
       const prepared = this.db.prepare(sql);
       return [
         prepared,

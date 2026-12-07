@@ -421,7 +421,10 @@ impl HeaderQuestions {
     pub fn source(self: &Arc<Self>) -> HeaderSource {
         let questions = Arc::clone(self);
         HeaderSource::from_read(Box::new(move |context, rejected| {
-            let mut state = questions.state.lock().expect("header questions lock");
+            let mut state = questions
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.closed {
                 return Err(TransportError::new(
                     "client.closed",
@@ -436,7 +439,10 @@ impl HeaderQuestions {
             // holds its own lock, so this lock is never taken inside the ask.
             drop(state);
             (questions.ask)(id, context, rejected);
-            state = questions.state.lock().expect("header questions lock");
+            state = questions
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 if state.closed {
                     state.open.remove(&id);
@@ -460,7 +466,7 @@ impl HeaderQuestions {
                 state = questions
                     .answered
                     .wait_timeout(state, Duration::from_millis((deadline - now) as u64))
-                    .expect("header questions wait")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .0;
             }
         }))
@@ -501,7 +507,10 @@ impl HeaderQuestions {
                 .collect::<Result<Vec<_>, _>>()?),
             _ => return Err(invalid()),
         };
-        let mut state = self.state.lock().expect("header questions lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((deadline, slot @ None)) = state.open.get_mut(&id) {
             if (self.clock)() >= *deadline {
                 return Ok(());
@@ -516,19 +525,28 @@ impl HeaderQuestions {
     /// and within its bound. A host channel skips a question that is not.
     pub fn is_open(&self, id: u64) -> bool {
         let now = (self.clock)();
-        let state = self.state.lock().expect("header questions lock");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         matches!(state.open.get(&id), Some((deadline, None)) if now < *deadline)
     }
 
     /// Wake every waiter to re-check its deadline after the clock moved.
     pub fn recheck(&self) {
-        let _state = self.state.lock().expect("header questions lock");
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.answered.notify_all();
     }
 
     /// Fail every open question and every later read with `client.closed`.
     pub fn close(&self) {
-        self.state.lock().expect("header questions lock").closed = true;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed = true;
         self.answered.notify_all();
     }
 }

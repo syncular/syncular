@@ -27,7 +27,11 @@ test('reads run; writes, PRAGMA and multi-statements are refused before they cha
       client.query("SELECT name FROM pragma_table_info('tasks') LIMIT 1"),
     ).toEqual([{ name: 'id' }]);
 
+    expect(client.query('; -- comment\nSELECT 1 AS one')).toEqual([{ one: 1 }]);
+
     for (const sql of [
+      '; -- comment\nPRAGMA query_only = ON',
+      '; SELECT 1; SELECT 2',
       "UPDATE tasks SET title = 'bypass'",
       "UPDATE tasks SET title = 'bypass' RETURNING id",
       'DELETE FROM tasks RETURNING id',

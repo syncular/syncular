@@ -184,7 +184,17 @@ public protocol SyncularClientDelegate: AnyObject {
 /// The idiomatic wrapper. Construct with a schema (and optionally an explicit
 /// clientId), then use the typed conveniences or the raw `command`.
 public class SyncularClient {
-    private var handle: OpaquePointer?
+    // The blocking pumps retain the state while they wait, so they can wake
+    // and finish even when the last reference to the client triggers deinit.
+    private final class HandleState {
+        let lock = NSLock()
+        let eventPoll = NSLock()
+        let headerPoll = NSLock()
+        var handle: OpaquePointer?
+        var eventLoop: UUID?
+    }
+
+    private let state = HandleState()
     /// Serializes ALL command dispatch (the core is thread-affine).
     private let commandQueue = DispatchQueue(label: "syncular.command")
     /// Runs the blocking `poll_event` loop.
@@ -194,21 +204,6 @@ public class SyncularClient {
     private let headerQueue = DispatchQueue(label: "syncular.headers")
     /// Where delivered events run (default: main).
     private let deliveryQueue: DispatchQueue
-    private let pollLock = NSLock()
-    private var pollRunning = false
-    /// Signals when a started poll loop has fully exited its `poll_event` call.
-    /// `stopPollLoop()`/`close()` wait on this so the core handle is NEVER freed
-    /// while a thread blocks inside `poll_event` (which would drop the core's
-    /// event-queue condvar under a waiter → a use-after-free panic).
-    private var pollDone: DispatchSemaphore?
-    private var closed = false
-    /// Guarded by `pollLock`; the header loop signals `headersDone` on exit.
-    private var headersRunning = false
-    private var headersDone: DispatchSemaphore?
-    /// Held while `provideHeaders` uses the handle and while `close()` frees
-    /// it. `provideHeaders` cannot take `commandQueue`: the command waiting
-    /// for the headers holds it.
-    private let handleLock = NSLock()
     private let headerSource: (@Sendable (_ rejected: [String: String]?, _ context: SyncularHeaderContext) async throws -> [String: String])?
 
     /// A closure invoked on `deliveryQueue` (main by default) per event.
@@ -251,7 +246,7 @@ public class SyncularClient {
                 message: "syncular_client_new returned null (malformed config or unsupported transport)"
             )
         }
-        self.handle = OpaquePointer(created)
+        self.state.handle = OpaquePointer(created)
 
         var createParams: [String: JSONValue] = ["schema": schema]
         if let clientId { createParams["clientId"] = .string(clientId) }
@@ -261,12 +256,20 @@ public class SyncularClient {
 
         startPollLoop()
         if headerSource != nil {
-            headersRunning = true
-            let done = DispatchSemaphore(value: 0)
-            headersDone = done
-            headerQueue.async { [weak self] in
-                self?.runHeaderLoop()
-                done.signal()
+            headerQueue.async { [weak self, state] in
+                while true {
+                    state.headerPoll.lock()
+                    guard let handle = state.lock.withLock({ state.handle }) else {
+                        state.headerPoll.unlock()
+                        return
+                    }
+                    let request = syncular_client_poll_headers(UnsafeMutableRawPointer(handle), -1)
+                    state.headerPoll.unlock()
+                    guard let request else { return }
+                    let json = String(cString: request)
+                    syncular_free_string(request)
+                    self?.answerHeaders(json)
+                }
             }
         }
     }
@@ -285,7 +288,7 @@ public class SyncularClient {
         let request = JSONValue.object(["method": .string(method), "params": params])
         let requestJSON = try request.encodedString()
         let reply: JSONValue = try commandQueue.sync {
-            guard let handle = self.handle, !self.closed else {
+            guard let handle = state.lock.withLock({ state.handle }) else {
                 throw SyncularError(code: "client.closed", message: "client is closed")
             }
             let replyPtr = requestJSON.withCString {
@@ -736,78 +739,54 @@ public class SyncularClient {
     /// Close the core, releasing its database, transport, and socket thread.
     /// Idempotent. After close, commands throw `client.closed`.
     public func close() {
-        stopPollLoop()
-        pollLock.lock()
-        headersRunning = false
-        let headersDone = self.headersDone
-        self.headersDone = nil
-        pollLock.unlock()
-        // The header loop polls with a 25 ms timeout, so it observes the flag
-        // promptly; the handle is freed only after it left `poll_headers`.
-        headersDone?.wait()
+        let closing = state.lock.withLock {
+            let handle = state.handle
+            state.handle = nil
+            state.eventLoop = nil
+            if let handle { syncular_client_begin_close(UnsafeMutableRawPointer(handle)) }
+            return handle
+        }
+        guard let closing else { return }
+        // Drain calls that captured the handle before close. The poll locks
+        // cover only the native calls, so handlers can themselves close.
+        state.eventPoll.withLock {}
+        state.headerPoll.withLock {}
         commandQueue.sync {
-            handleLock.lock()
-            defer { handleLock.unlock() }
-            guard !self.closed, let handle = self.handle else { return }
-            self.closed = true
-            syncular_client_close(UnsafeMutableRawPointer(handle))
-            self.handle = nil
+            syncular_client_close(UnsafeMutableRawPointer(closing))
         }
     }
 
     // MARK: - Event poll loop
 
     private func startPollLoop() {
-        pollLock.lock()
-        if pollRunning || closed { pollLock.unlock(); return }
-        pollRunning = true
-        let done = DispatchSemaphore(value: 0)
-        pollDone = done
-        pollLock.unlock()
-
-        pollQueue.async { [weak self] in
-            self?.runPollLoop()
-            done.signal()
+        let loop = UUID()
+        state.lock.withLock {
+            guard state.handle != nil, state.eventLoop == nil else { return }
+            state.eventLoop = loop
+            pollQueue.async { [weak self, state] in
+                while true {
+                    state.eventPoll.lock()
+                    guard let handle = state.lock.withLock({
+                        state.eventLoop == loop ? state.handle : nil
+                    }) else {
+                        state.eventPoll.unlock()
+                        return
+                    }
+                    // Bound the wait so pause can stop the loop without closing the client.
+                    let event = syncular_client_poll_event(UnsafeMutableRawPointer(handle), 200)
+                    state.eventPoll.unlock()
+                    guard let event else { continue }
+                    let json = String(cString: event)
+                    syncular_free_string(event)
+                    try? self?.handleEvent(json)
+                }
+            }
         }
     }
 
-    /// Stop the poll loop and BLOCK until it has exited its current
-    /// `poll_event` call. Blocking here is what makes `close()` safe: the core
-    /// handle is only freed once no thread is inside `poll_event`.
     private func stopPollLoop() {
-        pollLock.lock()
-        let wasRunning = pollRunning
-        pollRunning = false
-        let done = pollDone
-        pollDone = nil
-        pollLock.unlock()
-        if wasRunning {
-            // The loop uses a short (25 ms) bounded timeout, so it observes the
-            // cleared flag and signals promptly.
-            done?.wait()
-        }
-    }
-
-    private func runPollLoop() {
-        while true {
-            pollLock.lock()
-            let running = pollRunning
-            pollLock.unlock()
-            if !running { return }
-
-            // The handle is only freed by `close()`, which first calls
-            // `stopPollLoop()` and waits for THIS loop to exit — so `handle`
-            // stays valid for the whole `poll_event` call below.
-            guard let handle = self.handle else { return }
-            // 25 ms bounded wait: responsive to stop, cheap when idle.
-            let eventPtr = syncular_client_poll_event(UnsafeMutableRawPointer(handle), 25)
-            guard let eventPtr else { continue }
-            let eventString = String(cString: eventPtr)
-            syncular_free_string(eventPtr)
-            // `close()` joins this loop before it closes the client, so the
-            // drain cannot fail with `client.closed` here.
-            try? handleEvent(eventString)
-        }
+        state.lock.withLock { state.eventLoop = nil }
+        state.eventPoll.withLock {}
     }
 
     /// Answer a `realtime-wake` with `drainRealtime` through `command`; deliver
@@ -831,23 +810,6 @@ public class SyncularClient {
     }
 
     // MARK: - Header channel
-
-    private func runHeaderLoop() {
-        while true {
-            pollLock.lock()
-            let running = headersRunning
-            pollLock.unlock()
-            if !running { return }
-            // `close()` waits for this loop to exit before it frees the handle.
-            guard let handle = self.handle else { return }
-            guard let requestPtr = syncular_client_poll_headers(UnsafeMutableRawPointer(handle), 25) else {
-                continue
-            }
-            let request = String(cString: requestPtr)
-            syncular_free_string(requestPtr)
-            answerHeaders(request)
-        }
-    }
 
     /// Run the headers source for one
     /// `{"requestId":n,"rejected":...,"clientId":...,"round":...,"target":...}`
@@ -888,12 +850,12 @@ public class SyncularClient {
     /// Hand the header answer to the core while the client is open.
     func provideHeaders(requestId: UInt64, answer: JSONValue) {
         guard let json = try? answer.encodedString() else { return }
-        handleLock.lock()
-        defer { handleLock.unlock() }
-        guard !closed, let handle else { return }
-        let reply = json.withCString {
-            syncular_client_provide_headers(UnsafeMutableRawPointer(handle), requestId, $0)
+        state.lock.withLock {
+            guard let handle = state.handle else { return }
+            let reply = json.withCString {
+                syncular_client_provide_headers(UnsafeMutableRawPointer(handle), requestId, $0)
+            }
+            if let reply { syncular_free_string(reply) }
         }
-        if let reply { syncular_free_string(reply) }
     }
 }

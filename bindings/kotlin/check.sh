@@ -4,7 +4,7 @@
 # gate). Run from anywhere; it cds to its own dir.
 #
 # Steps:
-#   1. Build the lean libsyncular for THIS machine and vendor it (the FFM
+#   1. Build libsyncular with native transport for this machine and vendor it (the FFM
 #      SymbolLookup loads it via the `syncular.library.path` system property,
 #      set in build.gradle.kts from vendor/).
 #   2. `gradle test` (offline-first hermetic suite) against it.
@@ -85,8 +85,8 @@ else
 fi
 
 # -- build + vendor the native core ------------------------------------------
-echo "== build libsyncular (lean, this machine) =="
-( cd "${RUST_DIR}" && cargo build -p syncular-ffi )
+echo "== build libsyncular (native transport, this machine) =="
+( cd "${RUST_DIR}" && cargo build -p syncular-ffi --features native-transport )
 
 case "$(uname -s)" in
   Darwin) LIB="libsyncular.dylib" ;;

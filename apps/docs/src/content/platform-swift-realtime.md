@@ -18,7 +18,7 @@ Receive change events, connect realtime, and tie the client's lifetime to the ap
 
 ## Receive events
 
-Set `onEvent` or a `SyncularClientDelegate`. The wrapper drains the core's `poll_event` queue on a background queue with a 25 ms wait and delivers each event on `deliveryQueue`, which defaults to `.main`. Events delivered before a handler is set are dropped, so set `onEvent` right after construction. [Native client API](/native-client-api/#events) lists the event types.
+Set `onEvent` or a `SyncularClientDelegate`. The wrapper drains the core's `poll_event` queue on a background queue with a wait of up to 200 ms and delivers each event on `deliveryQueue`, which defaults to `.main`. Events delivered before a handler is set are dropped, so set `onEvent` right after construction. [Native client API](/native-client-api/#events) lists the event types.
 
 ```swift title="Events.swift"
 client.onEvent = { event in
@@ -50,7 +50,7 @@ With a `baseUrl` the core can hold a WebSocket to `{baseUrl}/realtime` (or `wsUr
 }
 ```
 
-`close()` waits for the poll loop to leave its in-flight `poll_event` call before the core is freed: up to 25 ms, plus the time of a `drainRealtime` the loop is running and of any command that holds the command queue. The client also closes in `deinit`.
+`close()` wakes both polls and cancels pending header requests. It waits for in-flight native calls before freeing the handle. The client also closes in `deinit`.
 
 ## Follow the network
 

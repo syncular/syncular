@@ -1,7 +1,7 @@
 # syncular · Kotlin/JVM bindings
 
 An idiomatic Kotlin/JVM wrapper over the **syncular-ffi** C-ABI native core (the
-seven functions in [`rust/ffi.h`](../../rust/ffi.h)), via **FFM**
+eight functions in [`rust/ffi.h`](../../rust/ffi.h)), via **FFM**
 (`java.lang.foreign`, JDK 22+). A `SyncularClient` owns the opaque handle,
 marshals JSON commands, offers typed conveniences over the common command set,
 and runs the `poll_event` loop on a background thread delivering to a listener.
@@ -19,7 +19,7 @@ function. See [`SyncularFfi.kt`](src/main/kotlin/dev/syncular/SyncularFfi.kt).
 Why FFM over JNA:
 
 - **Zero native-glue code.** No JNI C shim, no cbindgen, no second build step —
-  the seven downcalls are pure Java/Kotlin. JNA would also avoid a C shim but adds
+  the FFM downcalls are pure Java/Kotlin. JNA would also avoid a C shim but adds
   a runtime dependency and reflection-based marshaling; FFM is in the JDK and is
   faster (direct downcall handles).
 - **The ONLY runtime surface is the JDK.** No third-party jar. Even the JSON is
@@ -134,9 +134,9 @@ unregisters it from `close()`.
   an Android `Activity.onStop()` / a connectivity-lost callback. Database and
   offline outbox intact; mutations still queue.
 - **`resume()`** — reconnects realtime (if present) and restarts the poll loop.
-- **`close()`** — releases the core; joins the poll thread first so the handle is
-  never freed under an in-flight `poll_event`. Idempotent; commands throw
-  `client.closed` after. `SyncularClient` is `AutoCloseable`.
+- **`close()`** wakes both native polls and cancels pending header requests.
+  It drains in-flight calls before releasing the core. Commands then throw
+  `client.closed`. `SyncularClient` is `AutoCloseable`.
 
 Honest scope: the core has no single "stop everything" command, so `pause()` is
 `stop-poll + disconnectRealtime` — coordinate any harder freeze as an additive
@@ -174,7 +174,7 @@ row back. See [`example/README.md`](example/README.md) for the run recipe.
 
 `./check.sh` (from anywhere):
 
-1. Builds the lean `libsyncular` for this machine and vendors it.
+1. Builds `libsyncular` with native transport for this machine and vendors it.
 2. `gradle test` against it (the FFM `SymbolLookup` loads the vendored library
    via the `syncular.library.path` system property; `build.gradle.kts` sets the
    `--enable-native-access` JVM arg).
@@ -183,7 +183,7 @@ The tests are **hermetic and offline-first** — no server. Coverage mirrors the
 Swift suite: init/create, raw command round-trip, mutate → readRows (the
 optimistic row with `version == -1`), the query fast path, `{error}` surfacing as
 `SyncularException`, the offline outbox (`pendingCommitIds`), a network command
-reporting `transport.unavailable` on the lean core (`sync()` returns
+reporting `transport.unavailable` without a configured transport (`sync()` returns
 `{ok:false, errorCode}` by design), `close()` idempotence, and a
 `pause()`/`resume()` cycle. The Rust FFI suite covers empty event-queue polling
 directly.
@@ -200,7 +200,7 @@ else a system `gradle`.
 Unlike Swift (which needs an expensive macOS runner and is a local-only gate),
 the Kotlin/FFM gate is **cheap to compile-check on Ubuntu** with a JDK — so the
 `swift-kotlin-bindings` job in `.github/workflows/ci.yml` sets up JDK 25, builds
-the lean dylib, and runs `gradle test` on Linux. That exercises the real FFM
+the native library, and runs `gradle test` on Linux. That exercises the real FFM
 downcalls against the real native core.
 
 ## Snapshot and outcome methods

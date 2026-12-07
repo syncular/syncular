@@ -16,6 +16,17 @@
 /** @type {readonly ChangelogEntry[]} */
 export const changelog = [
   {
+    date: '2026-12-07',
+    title: 'Native client shutdown wakes blocked polls',
+    body: 'Closing a Swift or Kotlin client wakes its event and header polls and releases commands waiting for headers. The C ABI exposes syncular_client_begin_close so a binding can wake its polls before releasing the handle.',
+    links: [
+      {
+        href: '/platform-ffi/#closing-a-handle',
+        label: 'Closing a handle',
+      },
+    ],
+  },
+  {
     date: '2026-12-03',
     title: 'Import progress separates OPFS file time',
     body: 'On the browser OPFS replica, import progress carries `importFile`: the milliseconds and number of `FileSystemSyncAccessHandle` calls inside `importWriteMs` and `importCommitMs`. A slow first load now shows whether file writes or row work took the time.',

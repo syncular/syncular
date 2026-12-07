@@ -1,6 +1,6 @@
 //! # syncular-ffi — the Syncular v2 Rust client core as a C-ABI native library
 //!
-//! The POC client crate, packaged for shipping. Seven C functions expose the
+//! The POC client crate, packaged for shipping. Eight C functions expose the
 //! whole client over a JSON command surface — the v1-proven bindings shape,
 //! and the SAME `syncular-command` router the conformance shim locks:
 //!
@@ -11,6 +11,7 @@
 //! char*  syncular_client_poll_headers(void* handle, int64_t timeout_ms);
 //! char*  syncular_client_provide_headers(void* handle, uint64_t request_id,
 //!                                        const char* headers_json);
+//! void   syncular_client_begin_close(void* handle);
 //! void   syncular_client_close(void* handle);
 //! void   syncular_free_string(char* ptr);
 //! ```
@@ -74,6 +75,7 @@
 use std::collections::VecDeque;
 use std::ffi::{c_char, CStr, CString};
 use std::os::raw::c_longlong;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde_json::{json, Value};
@@ -116,6 +118,19 @@ struct AskedState {
     closed: bool,
 }
 
+/// Keeps a header call registered through unwinding as well as normal return.
+struct HeaderCall<'a>(&'a AskedHeaders);
+
+impl Drop for HeaderCall<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pollers -= 1;
+        if state.closed {
+            self.0.changed.notify_all();
+        }
+    }
+}
+
 /// One `SyncClient` instance, its owned transport, and the producer side of the
 /// event queue.
 struct Core {
@@ -141,6 +156,20 @@ struct QueueState {
     /// A `realtime-wake` is queued or delivered and no command has drained the
     /// transport since.
     wake_pending: bool,
+    closed: bool,
+    pollers: usize,
+}
+
+struct EventPoll<'a>(&'a EventQueue);
+
+impl Drop for EventPoll<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pollers -= 1;
+        if state.closed {
+            self.0.ready.notify_all();
+        }
+    }
 }
 
 impl EventQueue {
@@ -149,13 +178,18 @@ impl EventQueue {
             inner: Mutex::new(QueueState {
                 events: VecDeque::new(),
                 wake_pending: false,
+                closed: false,
+                pollers: 0,
             }),
             ready: Condvar::new(),
         }
     }
 
     fn push(&self, event: Event) {
-        let mut guard = self.inner.lock().expect("event queue lock");
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.closed {
+            return;
+        }
         if event.json.get("type").and_then(Value::as_str) == Some("progress") {
             guard.events.retain(|queued| {
                 queued.json.get("type").and_then(Value::as_str) != Some("progress")
@@ -168,8 +202,8 @@ impl EventQueue {
     /// The transport buffered inbound realtime traffic: queue one
     /// `realtime-wake` unless one is already outstanding.
     fn wake(&self) {
-        let mut guard = self.inner.lock().expect("event queue lock");
-        if guard.wake_pending {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.closed || guard.wake_pending {
             return;
         }
         guard.wake_pending = true;
@@ -182,37 +216,44 @@ impl EventQueue {
     /// A command is about to drain the transport: retire the outstanding wake.
     /// Traffic buffered after this call queues a new one.
     fn clear_wake(&self) {
-        let mut guard = self.inner.lock().expect("event queue lock");
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.wake_pending = false;
         guard.events.retain(|queued| {
             queued.json.get("type").and_then(Value::as_str) != Some("realtime-wake")
         });
     }
 
-    /// Pop the next event, waiting up to `timeout_ms` (< 0 = block until one
-    /// arrives, 0 = non-blocking). Returns `None` on timeout.
+    /// Pop the next event. A negative timeout waits indefinitely, and zero
+    /// checks the queue once. Closing wakes every waiter.
     fn pop(&self, timeout_ms: i64) -> Option<Event> {
-        let mut guard = self.inner.lock().expect("event queue lock");
-        if let Some(event) = guard.events.pop_front() {
-            return Some(event);
-        }
-        if timeout_ms == 0 {
-            return None;
-        }
-        if timeout_ms < 0 {
-            loop {
-                guard = self.ready.wait(guard).expect("event queue wait");
-                if let Some(event) = guard.events.pop_front() {
-                    return Some(event);
-                }
+        let (_poll, state) = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            state.pollers += 1;
+            (EventPoll(self), state)
+        };
+        let waiting = |state: &mut QueueState| !state.closed && state.events.is_empty();
+        let mut state = match timeout_ms {
+            0 => state,
+            ..0 => self
+                .ready
+                .wait_while(state, waiting)
+                .unwrap_or_else(PoisonError::into_inner),
+            _ => {
+                self.ready
+                    .wait_timeout_while(
+                        state,
+                        std::time::Duration::from_millis(timeout_ms as u64),
+                        waiting,
+                    )
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
             }
+        };
+        if state.closed {
+            None
+        } else {
+            state.events.pop_front()
         }
-        let dur = std::time::Duration::from_millis(timeout_ms as u64);
-        let (mut guard2, _timeout) = self
-            .ready
-            .wait_timeout(guard, dur)
-            .expect("event queue wait_timeout");
-        guard2.events.pop_front()
     }
 }
 
@@ -249,7 +290,7 @@ impl Handle {
                 });
                 asks.state
                     .lock()
-                    .expect("asked headers lock")
+                    .unwrap_or_else(PoisonError::into_inner)
                     .questions
                     .push_back(question);
                 asks.changed.notify_all();
@@ -263,6 +304,22 @@ impl Handle {
             asked,
             core: Mutex::new(core),
         })
+    }
+
+    fn begin_close(&self) {
+        self.queue
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        self.queue.ready.notify_all();
+        self.asked
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        self.asked.changed.notify_all();
+        self.questions.close();
     }
 
     fn command(&self, command: &Value) -> Value {
@@ -431,6 +488,23 @@ fn c_str_to_value(ptr: *const c_char) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| format!("config is not JSON: {e}"))
 }
 
+fn ffi_boundary<T>(call: impl FnOnce() -> T, on_panic: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(value) => value,
+        Err(payload) => {
+            // A custom panic payload can itself panic in Drop.
+            std::mem::forget(payload);
+            on_panic()
+        }
+    }
+}
+
+fn panic_reply() -> *mut c_char {
+    c"{\"error\":{\"code\":\"client.internal_error\",\"message\":\"native client panicked\"}}"
+        .to_owned()
+        .into_raw()
+}
+
 /// Create a client core. `config_json` is a JSON object: `{}` for the
 /// dependency-lean default (client-local commands only); with the
 /// `native-transport` feature it carries `{"baseUrl": "...", ...}` for the
@@ -441,14 +515,19 @@ fn c_str_to_value(ptr: *const c_char) -> Result<Value, String> {
 /// `config_json` must be a valid NUL-terminated UTF-8 C string (or null).
 #[no_mangle]
 pub extern "C" fn syncular_client_new(config_json: *const c_char) -> *mut Handle {
-    let config = match c_str_to_value(config_json) {
-        Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    match Handle::new(&config) {
-        Ok(handle) => Box::into_raw(Box::new(handle)),
-        Err(_) => std::ptr::null_mut(),
-    }
+    ffi_boundary(
+        || {
+            let config = match c_str_to_value(config_json) {
+                Ok(value) => value,
+                Err(_) => return std::ptr::null_mut(),
+            };
+            match Handle::new(&config) {
+                Ok(handle) => Box::into_raw(Box::new(handle)),
+                Err(_) => std::ptr::null_mut(),
+            }
+        },
+        std::ptr::null_mut,
+    )
 }
 
 /// Run one JSON command (`{"method","params"}`) against the client. Returns a
@@ -464,22 +543,28 @@ pub extern "C" fn syncular_client_command(
     handle: *mut Handle,
     command_json: *const c_char,
 ) -> *mut c_char {
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // Safety: non-null per the contract; we do not free it here. Shared: a
-    // concurrent `poll_event` holds a shared reference too.
-    let handle = unsafe { &*handle };
-    let command = match c_str_to_value(command_json) {
-        Ok(value) => value,
-        Err(message) => {
-            return into_c_string(
-                json!({ "error": { "code": "client.failed", "message": message } }).to_string(),
-            )
-        }
-    };
-    let reply = handle.command(&command);
-    into_c_string(reply.to_string())
+    ffi_boundary(
+        || {
+            if handle.is_null() {
+                return std::ptr::null_mut();
+            }
+            // Safety: non-null per the contract; we do not free it here. Shared: a
+            // concurrent `poll_event` holds a shared reference too.
+            let handle = unsafe { &*handle };
+            let command = match c_str_to_value(command_json) {
+                Ok(value) => value,
+                Err(message) => {
+                    return into_c_string(
+                        json!({ "error": { "code": "client.failed", "message": message } })
+                            .to_string(),
+                    )
+                }
+            };
+            let reply = handle.command(&command);
+            into_c_string(reply.to_string())
+        },
+        panic_reply,
+    )
 }
 
 /// Poll the next client-observable event, waiting up to `timeout_ms`
@@ -494,15 +579,20 @@ pub extern "C" fn syncular_client_poll_event(
     handle: *mut Handle,
     timeout_ms: c_longlong,
 ) -> *mut c_char {
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // Safety: non-null per the contract.
-    let handle = unsafe { &*handle };
-    match handle.queue.pop(timeout_ms) {
-        Some(event) => into_c_string(event.json.to_string()),
-        None => std::ptr::null_mut(),
-    }
+    ffi_boundary(
+        || {
+            if handle.is_null() {
+                return std::ptr::null_mut();
+            }
+            // Safety: non-null per the contract.
+            let handle = unsafe { &*handle };
+            match handle.queue.pop(timeout_ms) {
+                Some(event) => into_c_string(event.json.to_string()),
+                None => std::ptr::null_mut(),
+            }
+        },
+        std::ptr::null_mut,
+    )
 }
 
 /// Poll the next header question, waiting up to `timeout_ms` (negative =
@@ -522,55 +612,71 @@ pub extern "C" fn syncular_client_poll_headers(
     handle: *mut Handle,
     timeout_ms: c_longlong,
 ) -> *mut c_char {
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // Safety: non-null per the contract; close waits until this poll returns.
-    let handle = unsafe { &*handle };
-    let asked = &handle.asked;
-    let mut state = asked.state.lock().expect("asked headers lock");
-    state.pollers += 1;
-    let deadline = (timeout_ms > 0)
-        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
-    let question = loop {
-        if state.closed {
-            break None;
-        }
-        // A question whose request already failed (bound passed, answered,
-        // or closed) is dropped instead of handed out.
-        if let Some(question) = state.questions.pop_front() {
-            if handle
-                .questions
-                .is_open(question["requestId"].as_u64().expect("question id"))
-            {
-                break Some(question);
+    ffi_boundary(
+        || {
+            if handle.is_null() {
+                return std::ptr::null_mut();
             }
-            continue;
-        }
-        if timeout_ms == 0 {
-            break None;
-        }
-        match deadline {
-            None => state = asked.changed.wait(state).expect("asked headers wait"),
-            Some(deadline) => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
+            // Safety: non-null per the contract; close waits until this poll returns.
+            let handle = unsafe { &*handle };
+            let asked = &handle.asked;
+            let deadline = if timeout_ms > 0 {
+                std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_millis(timeout_ms as u64))
+            } else {
+                None
+            };
+            let (_call, mut state) = {
+                let mut state = asked.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.pollers += 1;
+                (HeaderCall(asked), state)
+            };
+            let question = loop {
+                if state.closed {
                     break None;
                 }
-                state = asked
-                    .changed
-                    .wait_timeout(state, deadline - now)
-                    .expect("asked headers wait")
-                    .0;
+                // A question whose request already failed (bound passed, answered,
+                // or closed) is dropped instead of handed out.
+                if let Some(question) = state.questions.pop_front() {
+                    if handle
+                        .questions
+                        .is_open(question["requestId"].as_u64().expect("question id"))
+                    {
+                        break Some(question);
+                    }
+                    continue;
+                }
+                if timeout_ms == 0 {
+                    break None;
+                }
+                match deadline {
+                    None => {
+                        state = asked
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner)
+                    }
+                    Some(deadline) => {
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break None;
+                        }
+                        state = asked
+                            .changed
+                            .wait_timeout(state, deadline - now)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0;
+                    }
+                }
+            };
+            drop(state);
+            match question {
+                Some(question) => into_c_string(question.to_string()),
+                None => std::ptr::null_mut(),
             }
-        }
-    };
-    state.pollers -= 1;
-    asked.changed.notify_all();
-    match question {
-        Some(question) => into_c_string(question.to_string()),
-        None => std::ptr::null_mut(),
-    }
+        },
+        std::ptr::null_mut,
+    )
 }
 
 /// Answer header question `request_id`. `headers_json` is a JSON object of
@@ -592,80 +698,124 @@ pub extern "C" fn syncular_client_provide_headers(
     request_id: u64,
     headers_json: *const c_char,
 ) -> *mut c_char {
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // Safety: non-null per the contract; close waits until this call returns.
-    let handle = unsafe { &*handle };
-    {
-        let mut asked = handle.asked.state.lock().expect("asked headers lock");
-        if asked.closed {
-            return into_c_string(json!({ "result": {} }).to_string());
-        }
-        asked.pollers += 1;
-    }
-    let headers = if headers_json.is_null() {
-        Ok(Value::Null)
-    } else {
-        c_str_to_value(headers_json)
-    };
-    let provided = match headers {
-        Ok(headers) => handle
-            .questions
-            .provide(request_id, &headers)
-            .map_err(|error| error.message),
-        Err(_) => Err("provided headers must be JSON".to_owned()),
-    };
-    let reply = match provided {
-        Ok(()) => json!({ "result": {} }),
-        Err(message) => json!({ "error": { "code": "sync.invalid_request", "message": message } }),
-    };
-    handle
-        .asked
-        .state
-        .lock()
-        .expect("asked headers lock")
-        .pollers -= 1;
-    handle.asked.changed.notify_all();
-    into_c_string(reply.to_string())
+    ffi_boundary(
+        || {
+            if handle.is_null() {
+                return std::ptr::null_mut();
+            }
+            // Safety: non-null per the contract; close waits until this call returns.
+            let handle = unsafe { &*handle };
+            {
+                let mut asked = handle
+                    .asked
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if asked.closed {
+                    return into_c_string(json!({ "result": {} }).to_string());
+                }
+                asked.pollers += 1;
+            }
+            let _call = HeaderCall(&handle.asked);
+            let headers = if headers_json.is_null() {
+                Ok(Value::Null)
+            } else {
+                c_str_to_value(headers_json)
+            };
+            let provided = match headers {
+                Ok(headers) => handle
+                    .questions
+                    .provide(request_id, &headers)
+                    .map_err(|error| error.message),
+                Err(_) => Err("provided headers must be JSON".to_owned()),
+            };
+            let reply = match provided {
+                Ok(()) => json!({ "result": {} }),
+                Err(message) => {
+                    json!({ "error": { "code": "sync.invalid_request", "message": message } })
+                }
+            };
+            into_c_string(reply.to_string())
+        },
+        panic_reply,
+    )
+}
+
+/// Wake both poll channels and fail pending header requests without freeing
+/// the handle. The host can then drain its calls before closing the client.
+///
+/// # Safety
+/// `handle` must be live throughout this call.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[no_mangle]
+pub extern "C" fn syncular_client_begin_close(handle: *mut Handle) {
+    ffi_boundary(
+        || {
+            if !handle.is_null() {
+                // Safety: the host retains the handle until this call returns.
+                unsafe { &*handle }.begin_close();
+            }
+        },
+        || (),
+    )
 }
 
 /// Close a client core, releasing its database, transport, and socket thread.
-/// A command waiting for headers fails with `client.closed` and a blocked
-/// `poll_headers` returns null first, so close never waits on an unanswered
-/// question. The handle is invalid after this call.
+/// Wakes blocked polls and header requests before waiting for them.
 ///
 /// # Safety
 /// `handle` must be a live handle from `syncular_client_new`, closed once.
+/// The host must prevent new calls and synchronize any calls still entering
+/// the handle. Use `syncular_client_begin_close` to wake and join host pumps
+/// before freeing the handle.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn syncular_client_close(handle: *mut Handle) {
-    if handle.is_null() {
-        return;
-    }
-    // Safety: non-null per the contract. Wake header waiters, then wait for
-    // the running command to release the core before shutting it down.
-    let shared = unsafe { &*handle };
-    shared.questions.close();
-    let mut asked = shared.asked.state.lock().expect("asked headers lock");
-    asked.closed = true;
-    shared.asked.changed.notify_all();
-    while asked.pollers > 0 {
-        asked = shared
-            .asked
-            .changed
-            .wait(asked)
-            .expect("asked headers wait");
-    }
-    drop(asked);
-    shared
-        .core
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .transport
-        .shutdown();
-    // Safety: reclaim the Box; no command holds the core any more.
-    drop(unsafe { Box::from_raw(handle) });
+    ffi_boundary(
+        || {
+            if handle.is_null() {
+                return;
+            }
+            // Safety: the host excludes new calls and only closes the handle once.
+            let shared = unsafe { &*handle };
+            shared.begin_close();
+            let asked = shared
+                .asked
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(
+                shared
+                    .asked
+                    .changed
+                    .wait_while(asked, |state| state.pollers > 0)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            let event = shared
+                .queue
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(
+                shared
+                    .queue
+                    .ready
+                    .wait_while(event, |state| state.pollers > 0)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            // Wait for a running command to finish with the core before reclaiming it.
+            drop(shared.core.lock().unwrap_or_else(PoisonError::into_inner));
+            // Safety: registered calls have finished using the handle.
+            let mut owned = unsafe { Box::from_raw(handle) };
+            owned
+                .core
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .transport
+                .shutdown();
+        },
+        || (),
+    )
 }
 
 /// Free a string returned by `syncular_client_command` /
@@ -676,13 +826,18 @@ pub extern "C" fn syncular_client_close(handle: *mut Handle) {
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn syncular_free_string(ptr: *mut c_char) {
-    if ptr.is_null() {
-        return;
-    }
-    // Safety: reclaim the CString allocation to drop it.
-    unsafe {
-        let _ = CString::from_raw(ptr);
-    }
+    ffi_boundary(
+        || {
+            if ptr.is_null() {
+                return;
+            }
+            // Safety: reclaim the CString allocation to drop it.
+            unsafe {
+                let _ = CString::from_raw(ptr);
+            }
+        },
+        || (),
+    )
 }
 
 #[cfg(test)]

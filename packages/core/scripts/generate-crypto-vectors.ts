@@ -10,6 +10,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { webCryptoX25519, wrapKeyWith } from '../../crypto/src/index';
+import { serializeBlobRef } from '../src/blob-ref';
 import {
   type DeclaredType,
   encryptValue,
@@ -42,7 +43,10 @@ const aesCases: {
   {
     name: 'blob_ref',
     declaredType: 'blob_ref',
-    value: '{"algo":"sha256","hash":"ab","size":3}',
+    value: serializeBlobRef({
+      blobId: `sha256:${'ab'.repeat(32)}`,
+      byteLength: 3,
+    }),
   },
   { name: 'integer', declaredType: 'integer', value: 9007199254740991 },
   { name: 'float', declaredType: 'float', value: Math.PI },

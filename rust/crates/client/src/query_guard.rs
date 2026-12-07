@@ -26,83 +26,82 @@ const NATIVE_SYNC_VERSION: &str = "_syncular_version";
 /// Rust keeps `_syncular_version` for SSP2 SQLite-image parity, but both query
 /// surfaces must accept the same authored SQL.
 ///
-/// Only SQL identifiers are rewritten. Single-quoted values and comments are
-/// copied byte-for-byte so application data cannot be changed by lowering.
+/// Preserve application-visible aliases, string literals, and comments.
 pub(crate) fn lower_public_query_sql(sql: &str) -> String {
     let bytes = sql.as_bytes();
     let mut output = String::with_capacity(sql.len());
-    let mut copied_through = 0usize;
-    let mut i = 0usize;
+    let mut copied_through = 0;
+    let mut after_as = false;
+    let mut i = 0;
+    let word =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii();
     while i < bytes.len() {
-        match bytes[i] {
+        let start = i;
+        let identifier = match bytes[i] {
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
                 i = sql[i..]
                     .find('\n')
                     .map_or(bytes.len(), |offset| i + offset + 1);
+                continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 i = sql[i + 2..]
                     .find("*/")
-                    .map_or(bytes.len(), |offset| i + 2 + offset + 2);
+                    .map_or(bytes.len(), |offset| i + offset + 4);
+                continue;
             }
-            b'\'' => {
+            b'"' | b'`' | b'\'' => {
+                let quote = bytes[i];
                 i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\'' {
-                        if bytes.get(i + 1) == Some(&b'\'') {
-                            i += 2;
-                        } else {
-                            i += 1;
-                            break;
-                        }
-                    } else {
+                loop {
+                    let Some(offset) = sql[i..].find(char::from(quote)) else {
+                        i = bytes.len();
+                        break None;
+                    };
+                    let end = i + offset;
+                    i = end + 1;
+                    if bytes.get(i) == Some(&quote) {
                         i += 1;
+                    } else {
+                        break (quote != b'\'').then_some(start + 1..end);
                     }
                 }
             }
-            quote @ (b'"' | b'`') => {
-                let content_start = i + 1;
-                let mut end = content_start;
-                while end < bytes.len() && bytes[end] != quote {
-                    end += 1;
-                }
-                if end < bytes.len()
-                    && sql[content_start..end].eq_ignore_ascii_case(PUBLIC_SYNC_VERSION)
-                {
-                    output.push_str(&sql[copied_through..content_start]);
-                    output.push_str(NATIVE_SYNC_VERSION);
-                    copied_through = end;
-                }
-                i = (end + 1).min(bytes.len());
-            }
             b'[' => {
-                let content_start = i + 1;
-                let end = sql[content_start..]
-                    .find(']')
-                    .map_or(bytes.len(), |offset| content_start + offset);
-                if end < bytes.len()
-                    && sql[content_start..end].eq_ignore_ascii_case(PUBLIC_SYNC_VERSION)
-                {
-                    output.push_str(&sql[copied_through..content_start]);
-                    output.push_str(NATIVE_SYNC_VERSION);
-                    copied_through = end;
-                }
-                i = (end + 1).min(bytes.len());
-            }
-            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
-                let start = i;
                 i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                let end = sql[i..].find(']').map(|offset| i + offset);
+                i = end.map_or(bytes.len(), |end| end + 1);
+                end.map(|end| start + 1..end)
+            }
+            byte if word(byte) => {
+                i += 1;
+                while bytes.get(i).is_some_and(|byte| word(*byte)) {
                     i += 1;
                 }
-                if sql[start..i].eq_ignore_ascii_case(PUBLIC_SYNC_VERSION) {
-                    output.push_str(&sql[copied_through..start]);
-                    output.push_str(NATIVE_SYNC_VERSION);
-                    copied_through = i;
-                }
+                Some(start..i)
             }
-            _ => i += 1,
+            byte if byte.is_ascii_whitespace() => {
+                i += 1;
+                continue;
+            }
+            _ => {
+                i += 1;
+                None
+            }
+        };
+        if let Some(range) = identifier {
+            let name = &sql[range.clone()];
+            // Keep reserved aliases and references to them in the same SQLite
+            // namespace. Only the exact _sync_ prefix is reserved in results.
+            if name.eq_ignore_ascii_case(PUBLIC_SYNC_VERSION)
+                && (!after_as || name.starts_with("_sync_"))
+            {
+                output.push_str(&sql[copied_through..range.start]);
+                output.push_str(NATIVE_SYNC_VERSION);
+                copied_through = range.end;
+            }
         }
+        after_as = sql[start..i].eq_ignore_ascii_case("AS");
     }
     output.push_str(&sql[copied_through..]);
     output
@@ -120,7 +119,8 @@ pub(crate) fn prepare_read_only<'c>(
                 .to_owned(),
         )
     };
-    let mut rest = skip_blank(sql);
+    let sql = skip_blank(sql);
+    let mut rest = sql;
     loop {
         let word = &rest[..rest
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -198,6 +198,8 @@ mod tests {
         let conn = connection();
         for sql in [
             "  select id from t",
+            "; SELECT 1",
+            "; -- comment\nSELECT 1",
             "WITH x AS (SELECT 1 AS v) SELECT v FROM x",
             "WITH RECURSIVE c(n) AS (VALUES (1)) SELECT n FROM c",
             "WITH \"x$delete\" AS (SELECT 1 AS v) SELECT v FROM \"x$delete\"",
@@ -264,12 +266,15 @@ mod tests {
 
     #[test]
     fn lowers_only_app_facing_sync_version_identifiers() {
-        let sql = "SELECT t._sync_version AS server_version, \"_sync_version\" AS quoted \
+        let sql = "SELECT t._sync_version AS server_version, \"_sync_version\" AS quoted, \
+                   a AS /* alias */ [_sync_version], b AS \"_SYNC_VERSION\" \
                    FROM tasks t WHERE note = '_sync_version' /* _sync_version */ \
                    -- _sync_version\nORDER BY t.id";
         let lowered = lower_public_query_sql(sql);
         assert!(lowered.contains("t._syncular_version AS server_version"));
         assert!(lowered.contains("\"_syncular_version\" AS quoted"));
+        assert!(lowered.contains("a AS /* alias */ [_syncular_version]"));
+        assert!(lowered.contains("b AS \"_SYNC_VERSION\""));
         assert!(lowered.contains("note = '_sync_version'"));
         assert!(lowered.contains("/* _sync_version */"));
         assert!(lowered.contains("-- _sync_version"));

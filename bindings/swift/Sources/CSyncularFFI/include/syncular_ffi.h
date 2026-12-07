@@ -2,7 +2,7 @@
  * syncular — C-ABI header for the Syncular v2 Rust client native core.
  *
  * Hand-written and dependency-free (no cbindgen). Kept EXACTLY in sync with
- * the seven #[no_mangle] extern "C" functions in crates/ffi/src/lib.rs — the
+ * the #[no_mangle] extern "C" functions in crates/ffi/src/lib.rs — the
  * crate's `header_matches_symbols` test asserts this header's function set
  * equals the crate's exported symbols via `nm`, so drift fails the build.
  *
@@ -20,15 +20,13 @@
  * {"$bytes":"<lowercase-hex>"}.
  *
  * Threading: the host serializes syncular_client_command calls; commands on
- * one handle never run concurrently. One pump thread may block in
- * syncular_client_poll_event while another thread issues commands. No thread
- * A header thread may block in syncular_client_poll_headers and answer with
- * syncular_client_provide_headers while a command waits for headers; neither
- * takes the core lock. syncular_client_close fails a command waiting for
- * headers with client.closed, returns NULL to a blocked
- * syncular_client_poll_headers, and waits for header calls in progress to
- * return; a header thread stops when its poll returns NULL. No other call
- * may enter the handle after close begins.
+ * one handle never run concurrently. Event and header pumps can wait while a
+ * command runs. Header answers take no core lock. To close from another thread,
+ * prevent new calls, call syncular_client_begin_close to wake the pumps and
+ * fail pending header requests, then drain host calls before freeing the handle
+ * with syncular_client_close. A direct close also wakes registered poll waiters
+ * and waits for them. The host must synchronize calls still entering the handle
+ * before a direct close.
  */
 
 #ifndef SYNCULAR_FFI_H
@@ -83,7 +81,7 @@ char *syncular_client_command(void *handle, const char *command_json);
  * one realtime-wake. `timeout_ms`: <0 blocks until an event arrives, 0
  * returns immediately, >0 waits up to that many milliseconds. Returns a
  * heap-owned event JSON string to free with syncular_free_string, or NULL if
- * none arrived in time.
+ * none arrived in time or shutdown began.
  */
 char *syncular_client_poll_event(void *handle, int64_t timeout_ms);
 
@@ -100,7 +98,7 @@ char *syncular_client_poll_event(void *handle, int64_t timeout_ms);
  * one question. Each question is returned once, and not at all once its request
  * already failed past the 30 s bound. `timeout_ms` works as in
  * syncular_client_poll_event. Returns NULL on timeout and once
- * syncular_client_close has begun.
+ * shutdown has begun.
  */
 char *syncular_client_poll_headers(void *handle, int64_t timeout_ms);
 
@@ -118,6 +116,13 @@ char *syncular_client_poll_headers(void *handle, int64_t timeout_ms);
  */
 char *syncular_client_provide_headers(void *handle, uint64_t request_id,
                                       const char *headers_json);
+
+/*
+ * Return NULL to both pollers and fail pending header requests with
+ * client.closed. Leaves the handle allocated for in-flight calls to finish.
+ * Call syncular_client_close once the host has drained those calls.
+ */
+void syncular_client_begin_close(void *handle);
 
 /*
  * Close a client core, releasing its database, transport, and socket thread.

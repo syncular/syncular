@@ -1,8 +1,8 @@
 package dev.syncular
 
 import java.lang.foreign.MemorySegment
+import java.util.concurrent.Executors
 import java.math.BigDecimal
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * An event surfaced by the native core's `poll_event`: an exact revisioned
@@ -129,27 +129,23 @@ data class SyncularConfig(
  * a registered listener.
  *
  * Thread-affinity: the core is thread-affine. This wrapper serializes ALL
- * command dispatch through `commandLock`; the poll loop runs on its own thread
- * but only ever calls `poll_event` (which drains a separate blocking queue in
- * the core). `close()` stops the poll loop and JOINS its thread before freeing
- * the handle, so the core is never freed under an in-flight `poll_event`.
+ * command dispatch through `commandLock`. The poll thread drains the core's
+ * separate blocking event queue. `close()` wakes both
+ * native poll channels and drains in-flight calls before freeing the handle.
  */
 class SyncularClient private constructor(
     private var handle: MemorySegment,
     private val headerSource: SyncularHeaderSource?,
 ) : AutoCloseable {
     private val commandLock = Any()
-    /** Held while a header answer uses the handle and while [close]
-     *  frees it. The answer cannot take [commandLock]: the command waiting for
-     *  the headers holds it. */
+    /** Guards handle entry and event pump identity. Header answers skip commandLock. */
     private val handleLock = Any()
-    private val pollRunning = AtomicBoolean(false)
-    private var pollThread: Thread? = null
-    /** The `poll_headers` loop; it runs from create to [close], [pause] included,
-     *  because a command may need headers at any time. */
-    private val headersRunning = AtomicBoolean(false)
-    private var headerThread: Thread? = null
-    @Volatile private var closed = false
+    private val eventPollLock = Any()
+    private val headerPollLock = Any()
+    private val pollExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "syncular-poll").apply { isDaemon = true }
+    }
+    private var eventLoop: Any? = null
 
     /** The event listener (invoked on the poll thread). Set before/after init. */
     @Volatile var listener: SyncularEventListener? = null
@@ -192,8 +188,7 @@ class SyncularClient private constructor(
             client.command("create", JsonValue.Obj(createParams))
             client.startPollLoop()
             if (config.headers != null) {
-                client.headersRunning.set(true)
-                client.headerThread = Thread({ client.runHeaderLoop() }, "syncular-headers").apply {
+                Thread({ client.runHeaderLoop() }, "syncular-headers").apply {
                     isDaemon = true
                     start()
                 }
@@ -212,8 +207,11 @@ class SyncularClient private constructor(
     fun command(method: String, params: JsonValue): JsonValue {
         val request = JsonValue.obj("method" to JsonValue.of(method), "params" to params)
         val replyJson = synchronized(commandLock) {
-            if (closed) throw SyncularException("client.closed", "client is closed")
-            SyncularFfi.clientCommand(handle, request.encode())
+            val current = synchronized(handleLock) {
+                if (handle == MemorySegment.NULL) throw SyncularException("client.closed", "client is closed")
+                handle
+            }
+            SyncularFfi.clientCommand(current, request.encode())
                 ?: throw SyncularException("client.failed", "null reply (null handle)")
         }
         val reply = JsonValue.parse(replyJson)
@@ -549,51 +547,58 @@ class SyncularClient private constructor(
         startPollLoop()
     }
 
-    /** Close the core, releasing its database/transport/socket. Idempotent;
-     *  commands throw `client.closed` after. Joins the poll thread first, so the
-     *  handle is never freed under an in-flight `poll_event`. */
+    /** Close the core and release its resources. Commands throw `client.closed` after. */
     override fun close() {
-        stopPollLoop()
-        // The header loop polls with a 25 ms timeout, so it observes the flag
-        // promptly; the handle is freed only after it left `poll_headers`.
-        headersRunning.set(false)
-        headerThread?.join()
-        headerThread = null
+        val closing = synchronized(handleLock) {
+            if (handle == MemorySegment.NULL) return
+            val current = handle
+            handle = MemorySegment.NULL
+            eventLoop = null
+            pollExecutor.shutdown()
+            SyncularFfi.clientBeginClose(current)
+            current
+        }
+        // Drain calls that captured the handle before close. Listeners execute
+        // outside the poll lock and can close from the poll thread.
+        synchronized(eventPollLock) {}
+        synchronized(headerPollLock) {}
         synchronized(commandLock) {
-            synchronized(handleLock) {
-                if (closed) return
-                closed = true
-                SyncularFfi.clientClose(handle)
-                handle = MemorySegment.NULL
-            }
+            SyncularFfi.clientClose(closing)
         }
     }
 
     // -- Event poll loop -------------------------------------------------------
 
     private fun startPollLoop() {
-        if (closed || !pollRunning.compareAndSet(false, true)) return
-        val thread = Thread({ runPollLoop() }, "syncular-poll").apply { isDaemon = true }
-        pollThread = thread
-        thread.start()
+        synchronized(handleLock) {
+            if (handle == MemorySegment.NULL || eventLoop != null) return
+            val loop = Any()
+            eventLoop = loop
+            pollExecutor.execute { runPollLoop(loop) }
+        }
     }
 
     private fun stopPollLoop() {
-        pollRunning.set(false)
-        pollThread?.let { thread ->
-            // The loop uses a 25 ms bounded poll, so it observes the flag and
-            // exits promptly; join guarantees no in-flight poll_event remains.
-            thread.join()
-        }
-        pollThread = null
+        synchronized(handleLock) { eventLoop = null }
+        synchronized(eventPollLock) {}
     }
 
-    private fun runPollLoop() {
-        while (pollRunning.get()) {
-            // The handle is only freed by close(), which first stops+joins THIS
-            // loop — so it stays valid across the poll_event call below.
-            val eventJson = SyncularFfi.clientPollEvent(handle, 25) ?: continue
-            handleEvent(eventJson)
+    private fun runPollLoop(loop: Any) {
+        while (true) {
+            val eventJson = synchronized(eventPollLock) {
+                val current = synchronized(handleLock) {
+                    if (eventLoop !== loop) return
+                    handle
+                }
+                // Bound the wait so pause can stop the loop without closing the client.
+                SyncularFfi.clientPollEvent(current, 200)
+            } ?: continue
+            try {
+                handleEvent(eventJson)
+            } catch (error: SyncularException) {
+                if (error.code == "client.closed" && synchronized(handleLock) { handle == MemorySegment.NULL }) return
+                throw error
+            }
         }
     }
 
@@ -611,9 +616,12 @@ class SyncularClient private constructor(
     // -- Header channel --------------------------------------------------------
 
     private fun runHeaderLoop() {
-        while (headersRunning.get()) {
-            // close() joins THIS loop before it frees the handle.
-            val request = SyncularFfi.clientPollHeaders(handle, 25) ?: continue
+        while (true) {
+            val request = synchronized(headerPollLock) {
+                val current = synchronized(handleLock) { handle }
+                if (current == MemorySegment.NULL) return
+                SyncularFfi.clientPollHeaders(current, -1)
+            } ?: return
             answerHeaders(request)
         }
     }
@@ -650,7 +658,7 @@ class SyncularClient private constructor(
     /** Hands the header answer to the core while the client is open. */
     internal var provideHeaders: (Long, JsonValue) -> Unit = { requestId, answer ->
         synchronized(handleLock) {
-            if (!closed) SyncularFfi.clientProvideHeaders(handle, requestId, answer.encode())
+            if (handle != MemorySegment.NULL) SyncularFfi.clientProvideHeaders(handle, requestId, answer.encode())
         }
     }
 }

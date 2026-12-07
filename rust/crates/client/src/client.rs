@@ -1474,19 +1474,12 @@ fn query_connection(
         .iter()
         .map(json_param_to_sql)
         .collect::<Result<_, _>>()?;
-    // §2.4: an unaliased physical version column stays engine-internal, so a
-    // `SELECT *` row feeds straight back into mutation values. An explicit
-    // alias (`_sync_version AS v`) returns it as ordinary query data. The
-    // §5.11 sealed columns follow the same rule.
+    // §2.4: filter reserved result keys and the private physical version
+    // column so a SELECT * row feeds straight back into mutation values.
     let columns: Vec<(usize, String)> = stmt
         .column_names()
         .enumerate()
-        .filter(|(_, name)| {
-            !matches!(
-                *name,
-                "_syncular_version" | "_sync_sealed_key" | "_sync_sealed"
-            )
-        })
+        .filter(|(_, name)| *name != "_syncular_version" && !name.starts_with("_sync_"))
         .map(|(i, name)| (i, name.to_owned()))
         .collect();
     let bound_refs: Vec<&dyn rusqlite::ToSql> =

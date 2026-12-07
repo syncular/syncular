@@ -1,6 +1,7 @@
 package dev.syncular
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -16,7 +17,7 @@ import kotlin.test.assertTrue
  *
  * Coverage mirrors the Swift suite: init/create, command round-trip, mutate →
  * readRows (optimistic row), the query fast path, error surfacing, the offline
- * outbox, a network command reporting transport.unavailable on the lean core,
+ * outbox, a network command reporting transport.unavailable without a configured transport,
  * close idempotence, and pause/resume.
  */
 class SyncularClientTest {
@@ -456,6 +457,59 @@ class SyncularClientTest {
             val outcome = client.sync()
             assertEquals(false, outcome["ok"]?.bool)
             assertTrue(outcome["errorCode"]?.string?.contains("transport") == true)
+        }
+    }
+
+    @Test
+    fun closeFromListenerWakesIdleHeaderPoll() {
+        val client = SyncularClient.create(
+            schema = todoSchema(),
+            config = SyncularConfig(headers = { _, _ -> emptyMap() }),
+        )
+        val closed = CountDownLatch(1)
+        client.listener = SyncularEventListener {
+            if (it.type == "change") {
+                client.close()
+                closed.countDown()
+            }
+        }
+        client.mutate(listOf(upsert("closing", "close from event listener")))
+        assertTrue(closed.await(5, SECONDS))
+        assertEquals("client.closed", assertFailsWith<SyncularException> { client.readRows("todo") }.code)
+    }
+
+    @Test
+    fun closeReleasesACommandWaitingForHeaders() {
+        val asked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val client = SyncularClient.create(
+            schema = todoSchema(),
+            config = SyncularConfig(baseUrl = "http://127.0.0.1:1", headers = { _, _ ->
+                asked.countDown()
+                release.await()
+                emptyMap()
+            }),
+        )
+        try {
+            val result = LinkedBlockingQueue<Result<Unit>>()
+            Thread { result.add(runCatching { client.connectRealtime() }) }.apply {
+                isDaemon = true
+                start()
+            }
+            assertTrue(asked.await(5, SECONDS))
+            val closed = CountDownLatch(1)
+            Thread {
+                client.close()
+                closed.countDown()
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            assertTrue(closed.await(5, SECONDS))
+            val error = assertNotNull(result.poll(5, SECONDS)).exceptionOrNull() as SyncularException
+            assertEquals("client.closed", error.code)
+        } finally {
+            release.countDown()
         }
     }
 

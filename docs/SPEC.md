@@ -1480,9 +1480,9 @@ protocol-owned per-row version through the public pseudo-column
 `_sync_version`. Implementations MAY use a different private physical column
 name, but `query` and atomic query-snapshot preparation MUST lower an authored
 `_sync_version` identifier to that physical storage column before SQLite
-prepares the statement. The lowering is identifier-aware: string literals and
-comments are unchanged. An explicit non-reserved alias is returned as ordinary
-query data; an unaliased reserved version column remains engine-internal. This
+prepares the statement. Lowering preserves string literals, comments and
+non-reserved result aliases. The client omits result keys with the `_sync_`
+prefix. A non-reserved alias exposes the version as ordinary query data. This
 query-only column never enters schema IR, mutation values, wire rows, or
 application-table star projections.
 
@@ -8286,8 +8286,10 @@ resolves one request in a single SQLite read transaction and returns its
 requested window coverage, the requested unit catch-up states, and
 the requested commit deliveries. Every statement passes the read-only
 guard, and any statement's failure rolls the whole read back and releases
-the connection. A host that needs several statements uses this one request
-and MUST NOT compose them from separate reads.
+the connection. The guard accepts leading and trailing whitespace, comments
+and empty statements around a single read-only statement. A host that needs
+several statements uses this one request and MUST NOT compose them from
+separate reads.
 
 **Unit catch-up state.** A catch-up read reports, for one unit id, the
 state persisted in the same snapshot, never the mutable owner cache. It
@@ -10739,7 +10741,7 @@ byte-identical output):
 | 19 | `response/commit-crdt-merge` | A `COMMIT` upsert whose row carries a merged `crdt` column (§5.10.3): the merged bytes ride the ordinary change payload, no CRDT-specific frame |
 | 20 | `response/lease-issued` | `RESP_HEADER` + `LEASE` (§7.3.2) + an empty live section: pins the `0x19` frame (`leaseId`, `expiresAtMs`) in its grammar position |
 | 21 | `realtime/presence-publish` + `realtime/presence-fanout` | JSON control vectors (`.json` only — no binary form): a client→server publish (§8.6.2 `{scopeKey, doc}`) and a server→client `join` fanout (`{scopeKey, kind, actorId, clientId, doc, timestamp}`). Pins the new `presence` event shape in both directions; a feature-off peer ignores it by event name (§8.6), so no binary vector or wire-version bump |
-| 22 | `crypto/aes-gcm-*` | §5.11 ciphertext envelope, byte-pinned per `declaredType` with a **fixed** key and nonce (test-only injection): one case per value type (`string`, `json`, `integer`, `float`, `boolean`, `bytes`) — plaintext value, key, nonce, and expected envelope bytes. Both cores reproduce the envelope byte-for-byte and round-trip decrypt. A separate `crypto/` kind (not a wire message; the envelope is a codec-level value, exercised directly, not inside an SSP2 frame) |
+| 22 | `crypto/aes-gcm-*` | §5.11 ciphertext envelope, byte-pinned per `declaredType` with a **fixed** key and nonce (test-only injection): one case per value type (`string`, `json`, `blob_ref`, `integer`, `float`, `boolean`, `bytes`) — plaintext value, key, nonce, and expected envelope bytes. Both cores reproduce the envelope byte-for-byte and round-trip decrypt. A separate `crypto/` kind (not a wire message; the envelope is a codec-level value, exercised directly, not inside an SSP2 frame) |
 | 23 | `crypto/x25519-wrap` | §5.11 X25519 sealed-box key wrap: a fixed recipient keypair, a fixed ephemeral secret and nonce, a fixed 32-byte symmetric key, and the expected wrap envelope; both cores wrap to the same bytes and unwrap back to the key. Proves the async-encryption utilities are cross-core byte-compatible |
 | 24 | `request/epoch-bound` | Request header with the client's stored partition `logEpoch` |
 | 25 | `response/epoch-reset` | Header-only response with a new `logEpoch` and `resetRequired = true` |

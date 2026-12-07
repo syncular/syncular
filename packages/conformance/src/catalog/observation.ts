@@ -127,6 +127,27 @@ export const observationScenarios: readonly Scenario[] = [
         [{ name: 'id' }],
         'a pragma stays readable through its table-valued function',
       );
+      checkEqual(
+        (
+          await querySnapshot(
+            '; -- leading empty statement\n' +
+              'SELECT _sync_version, id AS "_sync_version", _sync_version + 1 AS next_version ' +
+              'FROM tasks WHERE tasks._sync_version > 0 ORDER BY _sync_version',
+          )
+        ).rows,
+        [{ next_version: 2 }],
+        'leading empty statements and projected reserved columns match on both cores',
+      );
+      checkEqual(
+        (
+          await querySnapshot(
+            'SELECT _sync_version AS version, id AS "_SYNC_VERSION" ' +
+              'FROM (SELECT _sync_version, id FROM tasks)',
+          )
+        ).rows,
+        [{ version: 1, _SYNC_VERSION: 'kept' }],
+        'the version lowers through a subquery and a non-reserved alias retains its spelling',
+      );
       // `query_only = ON` would make this local write fail.
       await handle.api.mutate([
         { op: 'upsert', table: 'tasks', values: task('local', 'p1') },

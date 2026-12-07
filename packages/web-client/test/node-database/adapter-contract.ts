@@ -95,6 +95,8 @@ export async function runAdapterContract(
   );
   for (const sql of [
     '  select id from t',
+    '; SELECT 1',
+    '; -- comment\nSELECT 1',
     'WITH x AS (SELECT 1 AS v) SELECT v FROM x',
     'WITH RECURSIVE c(n) AS (VALUES (1)) SELECT n FROM c',
     'WITH "x$delete" AS (SELECT 1 AS v) SELECT v FROM "x$delete"',

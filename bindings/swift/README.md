@@ -1,6 +1,6 @@
 # syncular · Swift bindings
 
-An idiomatic Swift wrapper over the **syncular-ffi** C-ABI native core (the seven
+An idiomatic Swift wrapper over the **syncular-ffi** C-ABI native core (the eight
 functions in [`rust/ffi.h`](../../rust/ffi.h)). A `SyncularClient` class owns the
 opaque handle, marshals JSON commands, offers typed conveniences over the common
 command set, and runs the `poll_event` loop on a background queue — delivering
@@ -143,9 +143,9 @@ stop both objects during client teardown.
   outbox are intact; mutations still queue offline.
 - **`resume()`** — reconnects realtime (if a transport is present) and restarts
   the poll loop. Call from `applicationDidBecomeActive` / connectivity-restored.
-- **`close()`** — releases the core (database, transport, socket thread). Blocks
-  until the poll loop has left its in-flight `poll_event` call, so the handle is
-  never freed under a waiter. Idempotent; commands throw `client.closed` after.
+- **`close()`** wakes both native polls and cancels pending header requests.
+  It drains in-flight calls before releasing the core. Commands then throw
+  `client.closed`.
 
 Honest scope: the core has no single "stop everything" command, so `pause()` is
 `stop-poll-loop + disconnectRealtime` — it does not tear down the HTTP transport
@@ -183,7 +183,7 @@ end-to-end sync transcript.
 
 1. Asserts `Sources/CSyncularFFI/include/syncular_ffi.h` is byte-identical to
    `rust/ffi.h` (drift fails).
-2. Builds the lean `libsyncular` dylib for this mac and vendors it.
+2. Builds the `libsyncular` dylib with native transport for this Mac and vendors it.
 3. `swift build` + `swift test` against it.
 
 The tests are **hermetic and offline-first** — no server. Syncular is
@@ -192,7 +192,7 @@ offline-first by design: a `mutate` is optimistic and immediately visible via
 init/create, raw command round-trip, mutate → readRows (the optimistic row with
 `version == -1`), the query fast path, `{error}` surfacing as `SyncularError`,
 the offline outbox (`pendingCommitIds`), a network command reporting
-`transport.unavailable` on the lean core (by design `sync()` returns
+`transport.unavailable` without a configured transport (by design `sync()` returns
 `{ok:false, errorCode}` rather than erroring out-of-band), `close()`
 idempotence, and a `pause()`/`resume()` cycle. The Rust FFI suite covers empty
 event-queue polling directly.

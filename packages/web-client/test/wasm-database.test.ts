@@ -37,6 +37,19 @@ test('SQL without parameters may hold several statements', async () => {
   db.close();
 });
 
+test('a read-only query allows leading empty statements', async () => {
+  const db = await openWasmDatabase();
+  try {
+    expect(db.queryReadOnly('; SELECT ? AS n', [1])).toEqual([{ n: 1 }]);
+    expect(db.queryReadOnly('; -- comment\nSELECT 2 AS n')).toEqual([{ n: 2 }]);
+    expect(() => db.queryReadOnly('; SELECT 1; SELECT 2')).toThrow(
+      'one statement per call',
+    );
+  } finally {
+    db.close();
+  }
+});
+
 test('statements beyond the cache bound still run and re-prepare', async () => {
   const db = await openWasmDatabase();
   for (let i = 0; i < 300; i++) {
