@@ -341,7 +341,7 @@ sparse row in §2.4, column versions and tombstones in §2.2 and §6.2, declared
 references in §6.11. Appendix B scenarios 19 to 21 lock the outcomes in both
 client cores, and the Rust and TypeScript clients produce byte-identical sparse
 payloads for the same `patch`. The
-[RFC](https://github.com/syncular/syncular/blob/main/docs/RFC-WRITE-SEMANTICS.md)
+[RFC](https://github.com/syncular/syncular/blob/main/docs/rfcs/RFC-WRITE-SEMANTICS.md)
 records the decision and the alternatives.
 
 The [schema guide](/guide-schema/#declared-references) documents the

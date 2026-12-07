@@ -614,7 +614,7 @@ After the fourth round (0.59.0 shipped everything above):
   needs Node 22.16.
 - **The Flutter CI job did not parse the Dart goldens.** Fixed `08906f0f`:
   the job runs `bindings/flutter/check.sh`.
-- **Idempotency retention** (Q2): design in `docs/RFC-IDEMPOTENCY-RETENTION.md`,
+- **Idempotency retention** (Q2): design in `docs/rfcs/RFC-IDEMPOTENCY-RETENTION.md`,
   waiting on the maintainer's decision.
 - **Multi-window Tauri apps** get one client, owned by one webview. One
   client per webview is a product decision.

@@ -72,7 +72,7 @@ removal.
 
 ## 3. Required behavior
 
-[SPEC §5.9](./SPEC.md) remains authoritative. The implementation must preserve
+[SPEC §5.9](../SPEC.md) remains authoritative. The implementation must preserve
 these properties:
 
 - `uploadBlob` snapshots the supplied bytes before yielding and stages the body

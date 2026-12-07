@@ -4535,8 +4535,8 @@ for the index build.
 
 ## 0.60.0 release notes
 
-0.60.0 moves SSP2 to wire version 4 (`docs/RFC-REPLICA-SUBSCRIPTIONS.md`,
-`docs/RFC-IDEMPOTENCY-RETENTION.md`). The server reads version 4 only and the
+0.60.0 moves SSP2 to wire version 4 (`docs/rfcs/RFC-REPLICA-SUBSCRIPTIONS.md`,
+`docs/rfcs/RFC-IDEMPOTENCY-RETENTION.md`). The server reads version 4 only and the
 clients write version 4 only: a version 3 request receives
 `sync.invalid_request`. Deploy the server and the clients together; the
 [upgrade guide](https://syncular.dev/upgrade-wire-4/) lists every change per
@@ -4595,7 +4595,7 @@ manifest before upgrading and index or acknowledge every query plan finding.
 
 ## 0.59.0 release notes
 
-0.59.0 ships the core review recorded in `docs/RFC-CORE-REVIEW.md`: fixes to
+0.59.0 ships the core review recorded in `docs/rfcs/RFC-CORE-REVIEW.md`: fixes to
 the wire codec, the server request path, storage, realtime, both clients, the
 C ABI and typegen, and several removals. SSP2 stays at wire version 3. The
 multi-tab protocol moves to version 3 and the migration lock to format 3.
@@ -7282,7 +7282,7 @@ and [Rust](https://syncular.dev/platform-rust/).
   unchanged.
 
 Implementation and benchmark evidence are recorded in
-[RFC-SQLITE-BLOB-SIMPLIFICATION.md](./RFC-SQLITE-BLOB-SIMPLIFICATION.md).
+[RFC-SQLITE-BLOB-SIMPLIFICATION.md](./rfcs/RFC-SQLITE-BLOB-SIMPLIFICATION.md).
 
 ## 0.18.0 release notes
 
@@ -7306,7 +7306,7 @@ Implementation and benchmark evidence are recorded in
 This release changes the direct Rust client API. The SSP2 wire protocol, native
 JSON command shape, C ABI, server schema, and TypeScript client API are unchanged.
 Performance evidence and discarded experiments are recorded in
-[RFC-SQLITE-BLOB-PERFORMANCE.md](./RFC-SQLITE-BLOB-PERFORMANCE.md).
+[RFC-SQLITE-BLOB-PERFORMANCE.md](./rfcs/RFC-SQLITE-BLOB-PERFORMANCE.md).
 
 ## 0.17.0 release notes
 
@@ -7340,7 +7340,7 @@ index columns and SSP2 frame layouts remain unchanged.
 Migration guidance: [server storage](https://syncular.dev/server-storage/).
 Benchmark commands and measurement limits:
 [benchmarks](https://syncular.dev/benchmarks/) and
-[RFC-ENGINE-PERFORMANCE.md](./RFC-ENGINE-PERFORMANCE.md).
+[RFC-ENGINE-PERFORMANCE.md](./rfcs/RFC-ENGINE-PERFORMANCE.md).
 Controlled-runner latency calibration remains pending; the new diagnostic
 workloads do not enforce uncalibrated timing thresholds.
 
@@ -7389,7 +7389,7 @@ Migration guides: [client](https://syncular.dev/platform-web-reads-writes/#readi
 [storage](https://syncular.dev/server-storage/), and
 [query regeneration](https://syncular.dev/guide-remote-operations/).
 Measured results and verification limits are recorded in
-[RFC-RELIABILITY-DX.md](./RFC-RELIABILITY-DX.md#9-implementation-evidence-2026-09-05).
+[RFC-RELIABILITY-DX.md](./rfcs/RFC-RELIABILITY-DX.md#9-implementation-evidence-2026-09-05).
 
 ## 0.15.48 release notes
 

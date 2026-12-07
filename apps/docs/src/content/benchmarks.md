@@ -225,7 +225,7 @@ SHA-256 receipt verified. Medians:
 
 Source: `bench/RESULTS.md` and the `offline-sync-bench` investigation
 `results/investigations/syncular-018-019-blobs/`. The design is in the
-[blob RFC](https://github.com/syncular/syncular/blob/main/docs/RFC-SQLITE-BLOB-SIMPLIFICATION.md).
+[blob RFC](https://github.com/syncular/syncular/blob/main/docs/rfcs/RFC-SQLITE-BLOB-SIMPLIFICATION.md).
 
 ### Blob download with 100,000 visible references
 

@@ -39,7 +39,7 @@ replays all of it, and a schema upgrade has nothing to bootstrap from.
 
 ## Alternatives
 
-The [RFC](https://github.com/syncular/syncular/blob/main/docs/RFC-LOCAL-AUTHORITY.md)
+The [RFC](https://github.com/syncular/syncular/blob/main/docs/rfcs/RFC-LOCAL-AUTHORITY.md)
 considered five other designs:
 
 - Compact a never-sent outbox. This was the first proposal. Every row stays

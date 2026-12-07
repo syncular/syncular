@@ -26,8 +26,8 @@ benchmark repository, its generated schema, or its Docker stacks. Keep
 ## 2. Evidence and limits
 
 The motivating evidence is the
-[270-attempt report](../../sync/offline-sync-bench/results/reports/interim-2026-09-07-0270/DETAILS.md)
-and its [archived artifacts](../../sync/offline-sync-bench/results/reports/interim-2026-09-07-0270/README.md).
+[270-attempt report](../../../sync/offline-sync-bench/results/reports/interim-2026-09-07-0270/DETAILS.md)
+and its [archived artifacts](../../../sync/offline-sync-bench/results/reports/interim-2026-09-07-0270/README.md).
 These provenance links resolve in the maintainer's sibling checkout at
 `/Users/bkniffler/GitHub/sync/offline-sync-bench`; they are not runtime dependencies.
 The archive identifies campaign `campaign-2026-09-07T07-13-19-779Z`, through
@@ -48,8 +48,8 @@ JavaScript and 34 Rust attempts in the snapshot.
 | Reconnect 25 readers after 100 updates | 667.08 ms | 241.49 ms | Includes query polling and controller receipt |
 | Blob download / download recovery | 42.77 / 24.72 ms | 105.92 / 99.27 ms | Includes Rust hexadecimal JSON transfer |
 
-The [server handler](../packages/server/src/handler.ts) processes push commits
-sequentially. The [push path](../packages/server/src/push.ts) opens a transaction
+The [server handler](../../packages/server/src/handler.ts) processes push commits
+sequentially. The [push path](../../packages/server/src/push.ts) opens a transaction
 per commit, persists its result, commits, and awaits realtime notification.
 These are confirmed execution patterns; their shares of elapsed time remain
 unmeasured. In the benchmark's server configuration, pushed commits notify the
@@ -75,11 +75,11 @@ assigning the difference to storage or networking.
 
 ## 3. Contracts to preserve
 
-[SPEC.md](./SPEC.md) remains authoritative for commit identity (§2.3),
+[SPEC.md](../SPEC.md) remains authoritative for commit identity (§2.3),
 authorization (§3), push limits (§6.1), ordering and atomicity (§6.4), conflict
 resolution (§6.5), optimistic state and retry (§§7.1–7.2), local observation
 (§7.5), blob lifecycle (§5.9), and realtime catch-up (§8).
-[SYQL.md](./SYQL.md) remains authoritative for query semantics and lowering.
+[SYQL.md](../SYQL.md) remains authoritative for query semantics and lowering.
 
 Retain individual commit IDs, FIFO order, per-commit rejection, durable results,
 and independent client convergence. A rejected commit must not prevent later
@@ -100,12 +100,12 @@ or FFI compatibility design even when SSP2 remains unchanged.
 
 | Existing component | Extension |
 | --- | --- |
-| [bench/src/index.ts](../bench/src/index.ts) | Select workloads and lanes, record raw samples, evaluate declared budgets, and render results |
-| [bench/src/fixture.ts](../bench/src/fixture.ts) | Deterministic queue, reader, and blob fixtures with validated final state |
-| [bench/src/loopback.ts](../bench/src/loopback.ts) | Full-client replay and apply measurements with memory and file-backed SQLite |
-| [bench/src/pg-lane.ts](../bench/src/pg-lane.ts) | The same replay workloads against Postgres with query and transaction counters |
-| [rust/crates/bench](../rust/crates/bench/Cargo.toml) | Native core measurements and separate shared-command/stdio measurements using shipping transport code |
-| [load/](../load/README.md) | Retain protocol-level stress coverage; its virtual clients cannot measure local database apply cost |
+| [bench/src/index.ts](../../bench/src/index.ts) | Select workloads and lanes, record raw samples, evaluate declared budgets, and render results |
+| [bench/src/fixture.ts](../../bench/src/fixture.ts) | Deterministic queue, reader, and blob fixtures with validated final state |
+| [bench/src/loopback.ts](../../bench/src/loopback.ts) | Full-client replay and apply measurements with memory and file-backed SQLite |
+| [bench/src/pg-lane.ts](../../bench/src/pg-lane.ts) | The same replay workloads against Postgres with query and transaction counters |
+| [rust/crates/bench](../../rust/crates/bench/Cargo.toml) | Native core measurements and separate shared-command/stdio measurements using shipping transport code |
+| [load/](../../load/README.md) | Retain protocol-level stress coverage; its virtual clients cannot measure local database apply cost |
 
 Keep `bun run bench` and `bun run bench:ci` as the entry points. Add workload,
 lane, and artifact-output selection to the existing runner as implementation
@@ -275,7 +275,7 @@ complete the replay workstream if end-to-end recovery remains unexplained.
 
 Extend the repository's Rust driver to measure direct read, mutate, sync, and
 blob operations, then the same operations through
-[syncular-command](../rust/crates/command/src/lib.rs). Time measurement loops
+[syncular-command](../../rust/crates/command/src/lib.rs). Time measurement loops
 inside Rust to avoid one controller call per iteration. Preserve a separate
 end-to-end command result so a cheaper controller does not count as a product fix.
 
@@ -2007,7 +2007,7 @@ at 1,000 commits. At 10,000, they record 20,098 transaction calls, 240,643 queri
 and 164,079 execs. Transaction method calls include nesting and are not a count
 of durable SQLite commits. Inclusive durations must not be summed.
 
-The [TS response handler](../packages/web-client/src/client.ts) calls
+The [TS response handler](../../packages/web-client/src/client.ts) calls
 `#replayOutbox` in its response-finalization block. Twenty successful 500-commit
 pushes leave 9,500, 9,000, and successively fewer pending commits, ending at zero.
 For this fixture, that implies 95,000 pending-commit applications across the

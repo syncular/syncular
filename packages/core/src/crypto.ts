@@ -8,9 +8,9 @@
  * value here before the row codec (§2.4) sees it as a `bytes` value, and
  * decrypts on apply. The row codec itself never touches this file.
  *
- * X25519 sealed-box key wrapping (the "async encryption" utilities) lives in
- * `@syncular/crypto` (it needs an audited curve implementation); this module
- * is the symmetric core and the envelope both sides agree on byte-for-byte.
+ * The optional `@syncular/crypto` package provides sealed-box key wrapping
+ * outside the sync wire codec. It uses WebCrypto X25519 by default and has
+ * zero package dependencies.
  */
 import { parseBlobRef } from './blob-ref';
 import { ByteReader, ByteWriter } from './bytes';

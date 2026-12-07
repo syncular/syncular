@@ -35,15 +35,15 @@ their latency or memory benefit.
 
 ## 2. Existing contracts to preserve
 
-[SPEC.md](./SPEC.md) remains the wire authority. In particular, changes must
+[SPEC.md](../SPEC.md) remains the wire authority. In particular, changes must
 preserve FIFO outbox delivery (§7.1), whole-commit atomicity (§6.4), idempotent
 retry (§2.3), retention floors (§4.6), snapshot application (§5.6), and atomic
 reactive reads (§7.5).
 
-[REMOTE.md](./REMOTE.md) requires every application-table relation to be bound
+[REMOTE.md](../REMOTE.md) requires every application-table relation to be bound
 to the authenticated partition. A privileged query's authorization callback
 grants access within that partition. It does not grant cross-partition reads.
-[SYQL.md](./SYQL.md) remains authoritative for accepted SQL, generated query
+[SYQL.md](../SYQL.md) remains authoritative for accepted SQL, generated query
 plans, dependencies, and coverage.
 
 The implementation retains one commit path and one generated query plan. It
@@ -55,7 +55,7 @@ wire execution.
 
 ### R1. Prove and rewrite every physical table relation
 
-The current [authoritative query rewriter](../packages/server/src/authoritative-query.ts)
+The current [authoritative query rewriter](../../packages/server/src/authoritative-query.ts)
 masks quoted identifiers before matching `FROM` and `JOIN`. Its completeness
 check records distinct table names. An unquoted occurrence can satisfy that
 check while another occurrence of the same table remains unpartitioned.
@@ -108,7 +108,7 @@ registration where their respective coverage rules permit the query.
 
 ### R2. Send a contiguous FIFO prefix
 
-[Client outbox encoding](../packages/web-client/src/client.ts) must stop at the
+[Client outbox encoding](../../packages/web-client/src/client.ts) must stop at the
 first commit that exceeds the remaining operation budget. It must defer that
 commit and every subsequent commit. The deferred count includes the entire
 remaining suffix. A later, smaller commit cannot fill spare capacity.
@@ -128,7 +128,7 @@ well as final convergence.
 
 ### R3. Make pruning atomic and the horizon monotonic
 
-[pruneCommitLog](../packages/server/src/prune.ts) currently reads the horizon,
+[pruneCommitLog](../../packages/server/src/prune.ts) currently reads the horizon,
 writes a candidate, then deletes history through separate storage calls. Two
 passes can both read the old value and later assign their candidates in reverse
 order. A failure after advancing the horizon can also leave cleanup unfinished,
@@ -181,7 +181,7 @@ pulls below/at the final horizon across all storage adapters.
 
 ### R4. Sanitize unexpected hook failures
 
-The catches in [push.ts](../packages/server/src/push.ts) must return static
+The catches in [push.ts](../../packages/server/src/push.ts) must return static
 public messages for unexpected row-validator, whole-commit-validator, and CRDT
 merger failures. Retain the existing protocol codes:
 
@@ -208,7 +208,7 @@ without breaking stored idempotency outcomes.
 
 ### R5. Order asynchronous observation results
 
-[usePresence](../packages/react/src/use-presence.ts) must publish a response
+[usePresence](../../packages/react/src/use-presence.ts) must publish a response
 only while it belongs to the current client, scope, and request generation.
 Changing scope must stop exposing the previous scope's peers immediately,
 including the render before the replacement effect completes. Cleanup must
@@ -233,7 +233,7 @@ presence lifecycle cases through React's promise-based client surface.
 
 ### R6. Bound reactive query retention
 
-[ReactiveClientStore](../packages/web-client/src/reactive-store.ts) retains
+[ReactiveClientStore](../../packages/web-client/src/reactive-store.ts) retains
 query entries by SQL, parameters, and other identity fields. Unsubscription
 currently releases coverage claims but keeps the entry's last result. Every
 change batch visits every historical entry.
@@ -265,7 +265,7 @@ heap use and invalidation latency before and after this change.
 
 ### PERF1. Read only the outbox data each caller needs
 
-[listOutbox](../packages/web-client/src/outbox.ts) parses the complete queue.
+[listOutbox](../../packages/web-client/src/outbox.ts) parses the complete queue.
 Several callers need only a count or existence check. Replace those uses with
 `COUNT(*)` or `EXISTS` queries. Preserve the public `pendingCommits()` behavior
 for callers that explicitly request complete commits.
@@ -288,7 +288,7 @@ restart, rejection, and lost-response conformance cases passing.
 
 ### PERF2. Coalesce cold image builds and reduce staging memory
 
-[SQLite-image bootstrap](../packages/server/src/pull.ts) checks the segment
+[SQLite-image bootstrap](../../packages/server/src/pull.ts) checks the segment
 cache, reads the complete snapshot into an array, builds an image, then stores
 it. Concurrent misses can build the same image independently.
 
@@ -318,7 +318,7 @@ misses, peak memory, and complete client convergence.
 
 ### PERF3. Aggregate retention cursors in storage
 
-Pruning and [admin horizon status](../packages/server/src/admin.ts) both load
+Pruning and [admin horizon status](../../packages/server/src/admin.ts) both load
 all client cursors to compute an active minimum. Add one shared storage
 aggregate returning the minimum cursor whose `updatedAtMs` is at or after the
 supplied cutoff, or `null` when no active cursor exists. Use the existing
@@ -338,7 +338,7 @@ allocation, and execution time on every storage backend.
 
 ### D1. Name local mutation acceptance explicitly
 
-[useMutation](../packages/react/src/use-mutation.ts) invokes `onSuccess` when
+[useMutation](../../packages/react/src/use-mutation.ts) invokes `onSuccess` when
 the local mutation resolves. Its `isPending` covers that local operation. The
 server can subsequently reject the commit.
 
@@ -359,7 +359,7 @@ The rename changes no SSP2 frame or Rust commit semantics.
 ### D2. Consolidate the application-facing client contract
 
 The direct client exposes some state as getters, while the worker exposes
-methods. [React's client interface](../packages/react/src/client.ts) accepts
+methods. [React's client interface](../../packages/react/src/client.ts) accepts
 both through value-or-method and sync-or-promise unions. The worker protocol,
 normalizer, and native bridges repeat related declarations.
 
@@ -414,7 +414,7 @@ baseline. Do not encode incorrect behavior as a passing expectation.
 | API migrations | Type fixtures, React parity, worker RPC, native binding checks |
 
 Replace the 2 ms polling sleep in
-[the shared client-test helper](../packages/web-client/test/helpers.ts) with
+[the shared client-test helper](../../packages/web-client/test/helpers.ts) with
 completion signals from the operation or transport that owns the work. Update
 its callers to await acknowledgements, applied revisions, explicit barriers, or
 documented scheduler flushes. Do not replace sleeps with arbitrary fixed

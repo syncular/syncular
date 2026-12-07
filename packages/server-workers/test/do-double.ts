@@ -6,7 +6,7 @@
  * through the real DO class with no `workerd`.
  *
  * What it doubles:
- *   - `WebSocketPair` → a linked `[client, server]` pair of in-memory sockets
+ *   - `WebSocketPair` → a `[client, server]` pair of in-memory sockets
  *     with `send`/`close`/`serializeAttachment`/`deserializeAttachment`.
  *   - `DurableObjectState.acceptWebSocket` / `getWebSockets` → a registry.
  *   - the hibernation dispatch (`webSocketMessage`) — the double calls the
@@ -24,11 +24,8 @@
  *     host's in-memory session map so the next `webSocketMessage` must
  *     rehydrate from the attachment + D1, exactly as a real wake would. The
  *     sockets and their attachments survive (as they do on the platform).
- *   - **Synchronous transport.** Real WS delivery is async over a network;
- *     the double delivers into an in-memory inbox synchronously. Ordering is
- *     preserved (a FIFO queue), but wire latency/backpressure is not modeled —
- *     the §8.7 round loop's backpressure `await` is exercised (the host awaits
- *     `send`) but always resolves immediately.
+ *   - **Synchronous transport.** Each socket records its outbound frames in
+ *     send order. The §8.7 round loop awaits `send`, which returns immediately.
  *   - **No 101 wire handshake.** The double's upgrade returns the client
  *     socket on the `Response` (`webSocket` field), which the test reads
  *     directly rather than completing an HTTP/1.1 Upgrade — the same shape
@@ -57,13 +54,8 @@ export class FakeWebSocket implements WebSocketLike {
   /** Frames this socket has SENT (i.e. what the peer would receive). */
   readonly sent: SocketFrame[] = [];
   #attachment: unknown = null;
-  #peer: FakeWebSocket | undefined;
   closed = false;
   closeCode: number | undefined;
-
-  link(peer: FakeWebSocket): void {
-    this.#peer = peer;
-  }
 
   send(data: string | ArrayBuffer | ArrayBufferView): void {
     if (this.closed) throw new Error('send on a closed socket');
@@ -95,25 +87,11 @@ export class FakeWebSocket implements WebSocketLike {
   deserializeAttachment(): unknown {
     return structuredClone(this.#attachment);
   }
-
-  /** Test helper: the frames the CLIENT would receive = the server's sends.
-   * When this is the client socket, its `sent` is what the client wrote. */
-  peerFrames(): SocketFrame[] {
-    return this.#peer?.sent ?? [];
-  }
 }
 
 export class FakeWebSocketPair implements WebSocketPairLike {
-  readonly 0: FakeWebSocket;
-  readonly 1: FakeWebSocket;
-  constructor() {
-    const client = new FakeWebSocket();
-    const server = new FakeWebSocket();
-    client.link(server);
-    server.link(client);
-    this[0] = client;
-    this[1] = server;
-  }
+  readonly 0 = new FakeWebSocket();
+  readonly 1 = new FakeWebSocket();
 }
 
 /** The `DurableObjectState` double: the accepted-socket registry, the

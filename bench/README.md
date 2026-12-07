@@ -556,8 +556,8 @@ failed attempts and distinguish their count from successful timing samples.
 Benchmark CI also runs a 501-commit TS process restart and the rejected 499/2/1
 commit fixture with file storage.
 The implementation and remaining workload coverage are tracked in
-[the engine performance RFC](../docs/RFC-ENGINE-PERFORMANCE.md).
-The [SQLite blob experiments](../docs/RFC-SQLITE-BLOB-PERFORMANCE.md)
+[the engine performance RFC](../docs/rfcs/RFC-ENGINE-PERFORMANCE.md).
+The [SQLite blob experiments](../docs/rfcs/RFC-SQLITE-BLOB-PERFORMANCE.md)
 extend that suite with large attachments and measured keep/discard decisions.
 
 `writeBlobFixture` in `src/fixture.ts` writes deterministic file inputs up to

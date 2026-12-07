@@ -148,11 +148,9 @@ export class RealtimeObservations {
   readonly #ackWaiters: Waiter[] = [];
   readonly #wakeWaiters: Waiter[] = [];
   readonly #deltaWaiters: Waiter[] = [];
-  readonly #roundWaiters: Waiter[] = [];
   readonly #presenceWaiters: Waiter[] = [];
   readonly #scopesWaiters: Waiter[] = [];
   readonly #helloWaiters: Waiter[] = [];
-  readonly #closeWaiters: Array<() => void> = [];
 
   get maxAckCursor(): number {
     return this.ackCursors.length > 0 ? Math.max(...this.ackCursors) : -1;
@@ -184,14 +182,6 @@ export class RealtimeObservations {
     });
   }
 
-  /** Resolves once at least `count` socket rounds completed (§8.7). */
-  waitForRounds(count: number): Promise<void> {
-    if (this.roundsCompleted >= count) return Promise.resolve();
-    return new Promise((resolve) => {
-      this.#roundWaiters.push({ threshold: count, resolve });
-    });
-  }
-
   /** Resolves once at least `count` presence events arrived at the seam
    * (§8.6) — the "presence delivered" readiness signal, no timers. */
   waitForPresence(count: number): Promise<void> {
@@ -218,17 +208,8 @@ export class RealtimeObservations {
     });
   }
 
-  /** Resolves once the server closed the connection (§8.7). */
-  waitForClose(): Promise<void> {
-    if (this.closedByServer) return Promise.resolve();
-    return new Promise((resolve) => {
-      this.#closeWaiters.push(resolve);
-    });
-  }
-
   observeServerClose(): void {
     this.closedByServer = true;
-    for (const resolve of this.#closeWaiters.splice(0)) resolve();
   }
 
   observeServerText(text: string): void {
@@ -277,7 +258,6 @@ export class RealtimeObservations {
         );
         this.#responseChunks = [];
         this.roundsCompleted += 1;
-        drain(this.#roundWaiters, this.roundsCompleted);
       }
       return;
     }

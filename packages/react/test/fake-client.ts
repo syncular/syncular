@@ -70,7 +70,6 @@ export class FakeClient implements SyncClientLike {
   #upgrading: boolean | 'kept' = false;
   #leaseState: LeaseState | undefined;
   #schemaFloor: SchemaFloor | undefined;
-  #syncNeeded = false;
   #currentSchemaVersion = 1;
   #leadership: LeadershipState | undefined;
   /** Count query invocations to assert re-runs (I4). */
@@ -242,7 +241,7 @@ export class FakeClient implements SyncClientLike {
       },
       replica: {
         localRevision: this.#revision.toString(),
-        syncNeeded: this.#syncNeeded,
+        syncNeeded: false,
         pendingOutbox: this.#pending.length,
       },
       lease: { state: 'none' },
@@ -362,7 +361,7 @@ export class FakeClient implements SyncClientLike {
       upgradeKeptTables: this.#upgrading === 'kept',
       leaseState: this.#leaseState,
       schemaFloor: this.#schemaFloor,
-      syncNeeded: this.#syncNeeded,
+      syncNeeded: false,
       previousVersionContext: { present: false },
       securityLifecycle: 'active',
     };
@@ -512,9 +511,5 @@ export class FakeClient implements SyncClientLike {
 
   pendingCommits(): OutboxCommit[] {
     return this.#pending;
-  }
-
-  setSyncNeeded(value: boolean): void {
-    this.#syncNeeded = value;
   }
 }

@@ -25,10 +25,10 @@ the existing worker and SAH pool. SQLite schema changes are conditional
 experiments, considered after the simpler changes. Execution started on
 2026-09-10 under the task goal. Publishing remains outside the authorized scope.
 
-[SPEC §5.9](./SPEC.md) remains authoritative for content addresses, verification,
+[SPEC §5.9](../SPEC.md) remains authoritative for content addresses, verification,
 authorization, reference retention, and upload-before-push. Preserve B1's
 SQLite storage decision, existing byte-array APIs, SSP2, and the
-[SYQL](./SYQL.md) read model. Observable API/lifecycle changes require a spec
+[SYQL](../SYQL.md) read model. Observable API/lifecycle changes require a spec
 update, both cores, and shared conformance coverage before implementation.
 Do not weaken durability, skip verification, or silently switch capabilities
 to improve a timing.
@@ -46,10 +46,10 @@ performance measurement of the checkout.
 
 | Observation | Evidence and consequence |
 | --- | --- |
-| JS hashes `bytes.slice().buffer` | [`blob.ts`](../packages/web-client/src/blob.ts) adds an explicit full-body copy before WebCrypto; staging subsequently inserts the caller's original array |
-| Both cores read a fresh download back after inserting it | [`client.ts`](../packages/web-client/src/client.ts), [`client.rs`](../rust/crates/client/src/client.rs): download, verify, insert, reconcile, trim, and select the body again |
+| JS hashes `bytes.slice().buffer` | [`blob.ts`](../../packages/web-client/src/blob.ts) adds an explicit full-body copy before WebCrypto; staging subsequently inserts the caller's original array |
+| Both cores read a fresh download back after inserting it | [`client.ts`](../../packages/web-client/src/client.ts), [`client.rs`](../../rust/crates/client/src/client.rs): download, verify, insert, reconcile, trim, and select the body again |
 | The review-baseline Rust core result contains hexadecimal bytes | The former `fetch_blob` returns a JSON value; its cache reader allocates a `Vec<u8>` and a hex string before the shared command/FFI boundary |
-| Node normalizes BLOBs with another `Uint8Array` allocation | [`node-database.ts`](../packages/web-client/src/node-database.ts); buffer ownership must be verified before removing it |
+| Node normalizes BLOBs with another `Uint8Array` allocation | [`node-database.ts`](../../packages/web-client/src/node-database.ts); buffer ownership must be verified before removing it |
 | Refcount reconciliation scans blob-reference columns and resets/rebuilds cached counts | Both cores; a large attachment table can add work independent of body size |
 | Rust stages a body and its upload record in separate statements | TS wraps these writes in one transaction; Rust's `upload_blob` method has no enclosing transaction |
 | A missing upload body loses its queue entry | TS clears and skips; Rust also deletes the upload record after an absent body. B4 instead requires durable pending bodies |
@@ -96,12 +96,12 @@ Reuse the existing components:
 
 | Component | Required extension |
 | --- | --- |
-| [`bench/src/blob-lane.ts`](../bench/src/blob-lane.ts), adjacent tests | Small/large lifecycle profiles, repeated cache reads, restart, durable staging, and fault cases |
-| [`performance.ts`](../bench/src/performance.ts), [`fixture.ts`](../bench/src/fixture.ts) | Workload-specific size limits, object counts, source/consumer modes, artifact metadata, and bounded fixture generation |
-| [`ts-process.ts`](../bench/src/ts-process.ts), [`process-driver.ts`](../bench/src/process-driver.ts) | Isolated TS blob clients, local fixture input, and digest receipts without full-body controller traffic |
-| [`socket-server.ts`](../bench/src/socket-server.ts) | Equivalent direct and presigned routes, resource isolation, transport counters, and controlled failures |
-| [`rust/crates/bench`](../rust/crates/bench/src/lib.rs) | In-process materialization/validation, direct and compatibility boundaries, later binary/stream boundaries |
-| [`instrumentation.ts`](../bench/src/instrumentation.ts), Rust private phase recorder | Copy/materialization counts, SQL and transport phases, allocations, and measurement overhead |
+| [`bench/src/blob-lane.ts`](../../bench/src/blob-lane.ts), adjacent tests | Small/large lifecycle profiles, repeated cache reads, restart, durable staging, and fault cases |
+| [`performance.ts`](../../bench/src/performance.ts), [`fixture.ts`](../../bench/src/fixture.ts) | Workload-specific size limits, object counts, source/consumer modes, artifact metadata, and bounded fixture generation |
+| [`ts-process.ts`](../../bench/src/ts-process.ts), [`process-driver.ts`](../../bench/src/process-driver.ts) | Isolated TS blob clients, local fixture input, and digest receipts without full-body controller traffic |
+| [`socket-server.ts`](../../bench/src/socket-server.ts) | Equivalent direct and presigned routes, resource isolation, transport counters, and controlled failures |
+| [`rust/crates/bench`](../../rust/crates/bench/src/lib.rs) | In-process materialization/validation, direct and compatibility boundaries, later binary/stream boundaries |
+| [`instrumentation.ts`](../../bench/src/instrumentation.ts), Rust private phase recorder | Copy/materialization counts, SQL and transport phases, allocations, and measurement overhead |
 
 At the review baseline, the CLI caps sizes at 16 MiB. TS blob clients share the controller process
 even in the socket lane. The native blob lane sends complete hex bodies through
@@ -142,7 +142,7 @@ Existing commands remain valid. Section 9.3 records the implemented file/MinIO
 profile; other proposed options remain future work. `--storage file` continues to mean
 a persistent SQLite database. Preserve `bun run bench:ci`, diagnostic artifacts
 under `bench/results/`, and the rule that diagnostic runs leave curated
-[`bench/RESULTS.md`](../bench/RESULTS.md) unchanged.
+[`bench/RESULTS.md`](../../bench/RESULTS.md) unchanged.
 
 ## 4. Experiments in execution order
 
@@ -190,7 +190,7 @@ in the same SQL transaction domain.
 ## 5. Conditional SQLite streaming design
 
 Start with a capability experiment across the actual Bun, Node, sqlite-wasm,
-and Rust adapters. [`ClientDatabase`](../packages/web-client/src/database.ts)
+and Rust adapters. [`ClientDatabase`](../../packages/web-client/src/database.ts)
 currently exposes synchronous statements/transactions, without incremental BLOB
 I/O. Check the supported runtime versions and bindings before designing a new
 interface. Do not assume a C API is available through every JS wrapper, add an
@@ -335,7 +335,7 @@ memory, or disk amplification. Do not accept a performance win that introduces
 correctness failures. A reliability fix with a material regression needs an
 explicit recorded tradeoff decision before retention.
 
-Use [shared blob conformance](../packages/conformance/src/catalog/blobs.ts) and
+Use [shared blob conformance](../../packages/conformance/src/catalog/blobs.ts) and
 adjacent `bun:test`/Rust tests. Inject failure at hash completion, body insertion,
 pin insertion, batch write, handle close, transaction commit, upload acknowledgement,
 and publication. Cover partial bodies, mismatched hashes, mutable input, SQL

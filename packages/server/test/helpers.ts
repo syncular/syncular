@@ -458,13 +458,6 @@ export class TestReplica {
     return this;
   }
 
-  unregister(scopes: UnitScopes): this {
-    const id = unitId(scopes);
-    this.units = this.units.filter((unit) => unitId(unit) !== id);
-    this.catching.delete(id);
-    return this;
-  }
-
   /** True when no unit catches up. */
   get idle(): boolean {
     return this.catching.size === 0;
