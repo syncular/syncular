@@ -1,6 +1,12 @@
 //! §7.2.2 replacement on a proven base, against an in-process server.
-use super::*;
-use serde_json::json;
+use super::{SyncClient, LOG_EPOCH_KEY};
+use crate::api::{
+    ClientError, ClientLimits, CommitDelivery, CommitOperation, CommitOperationOutcome,
+    CommitOutcome, CommitOutcomeResolution, CommitOutcomeStatus, Mutation,
+    ResolveCommitOutcomeInput, SyncOutcome, SyncReport, UnitScopes,
+};
+use crate::transport::{SegmentRequest, Transport, TransportError};
+use serde_json::{json, Map, Value};
 use syncular_authority::LocalAuthority;
 
 fn schema() -> Value {

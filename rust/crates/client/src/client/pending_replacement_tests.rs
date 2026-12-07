@@ -1,7 +1,16 @@
 //! §7.2.3 replacing a pending commit and the §6.12 fence round, against an
 //! in-process server.
-use super::*;
-use serde_json::json;
+use super::SyncClient;
+use crate::api::{
+    ClientLimits, CommitDelivery, CommitOperationOutcome, CommitOutcomeQuery,
+    CommitOutcomeResolution, CommitOutcomeStatus, Mutation, ResolveCommitOutcomeInput, SyncIntent,
+    SyncOutcome, UnitScopes,
+};
+use crate::transport::{SegmentRequest, Transport, TransportError};
+use serde_json::{json, Map, Value};
+use ssp2::decode::WIRE_VERSION;
+use ssp2::encode_message;
+use ssp2::model::{Frame, Message, MsgKind};
 use syncular_authority::LocalAuthority;
 
 fn schema() -> Value {

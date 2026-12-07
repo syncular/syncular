@@ -1,5 +1,21 @@
-use super::*;
-use serde_json::json;
+use super::encryption::SECURITY_PREFLIGHT_PENDING_KEY;
+use super::outbox::{OutboxCommit, OutboxOp};
+use super::pull::SectionError;
+use super::SyncClient;
+#[cfg(feature = "e2ee")]
+use super::SECURITY_PREFLIGHT_REQUIRED_CODE;
+#[cfg(feature = "e2ee")]
+use crate::api::{ClientError, Mutation};
+use crate::api::{
+    ClientLimits, CommitOperationOutcome, CommitOutcomeStatus, QueryReadFailure, RejectionRecord,
+    SyncIntent, SyncOutcome, UnitScopes,
+};
+use rusqlite::Connection;
+use serde_json::{json, Map, Value};
+use ssp2::model::Op;
+#[cfg(feature = "e2ee")]
+use ssp2::segment::RowsSegment;
+use std::sync::Arc;
 
 fn schema() -> Value {
     json!({"version":1,"tables":[{"name":"tasks","primaryKey":"id","columns":[

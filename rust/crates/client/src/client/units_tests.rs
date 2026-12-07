@@ -4,11 +4,29 @@
 //! the version guard, windows as sets of units, the outbox sequence and the
 //! §9 upgrade of a version 3 replica. The scenarios mirror
 //! `packages/web-client/test/units.test.ts` one for one.
-use super::*;
+use super::snapshots::SnapshotReadRequest;
+use super::storage::{replica_cursor, TABLE_GENERATIONS_KEY};
+use super::windows::{entry_coverage, scope_pairs, unit_owners, window_base_key};
+use super::{SyncClient, LOG_EPOCH_KEY};
+use crate::api::{
+    AuthorityIntent, AuthorityQuery, AuthorityReadResult, ClientChangeBatch, ClientLimits,
+    CommitOutcomeStatus, LocalDataPurgeInput, LocalDataPurgeTarget, Mutation, SchemaFloor,
+    SyncIntent, SyncOutcome, SyncReport, UnitRecord, UnitRestriction, UnitScopes, UnitStatus,
+    WindowBase, WindowCoverage, WindowState,
+};
+use crate::transport::{SegmentRequest, Transport, TransportError};
 use crate::values::encode_row_json;
-use serde_json::json;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{json, Value};
+use ssp2::decode::WIRE_VERSION;
 use ssp2::model::{EchoStatus, FencedRecord};
+use ssp2::model::{Frame, LiveStatus, Message, MsgKind, Op, OpResult, PushStatus, SubStatus};
+use ssp2::primitives::RawJson;
 use ssp2::segment::{encode_rows_segment, SegmentRow};
+use ssp2::segment::{ColumnValue, RowsSegment};
+use ssp2::{decode_message, encode_message};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 
 const ECHO: [u8; 32] = [7; 32];
 
@@ -1681,7 +1699,10 @@ fn acknowledged_intent_of_named_rows_reads_through_the_row_index() {
     let plan: Vec<String> = h
         .client
         .conn
-        .prepare(&format!("EXPLAIN QUERY PLAN {}", super::ACKED_ROWS_BY_ROW))
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::overlay::ACKED_ROWS_BY_ROW
+        ))
         .unwrap()
         .query_map(rusqlite::params![None::<String>, None::<String>], |row| {
             row.get::<_, String>(3)
