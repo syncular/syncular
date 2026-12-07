@@ -8,7 +8,7 @@
  * (`serverVersion`, ≥ 1) ahead of the row-codec bytes, so segment-applied
  * rows participate in §6.2 conflict detection (§5.6).
  */
-import { ByteReader, ByteWriter, utf8Encode } from './bytes';
+import { ByteReader, ByteWriter } from './bytes';
 import { invalidInput } from './errors';
 import {
   columnTypeFromTag,
@@ -22,7 +22,7 @@ import {
 export const ROWS_SEGMENT_MAGIC = 'SSG2';
 export const ROWS_SEGMENT_FORMAT_VERSION = 1;
 
-const MAGIC_BYTES = utf8Encode(ROWS_SEGMENT_MAGIC);
+const MAGIC_U32 = 0x32475353; // SSG2 in little-endian order
 
 /** One §5.2 row record: the row's `server_version` plus its values. */
 export interface SegmentRow {
@@ -41,7 +41,7 @@ export interface RowsSegment {
 
 export function encodeRowsSegment(segment: RowsSegment): Uint8Array {
   const writer = new ByteWriter();
-  writer.raw(MAGIC_BYTES);
+  writer.u32(MAGIC_U32);
   writer.u16(ROWS_SEGMENT_FORMAT_VERSION);
   writer.u16(0);
   writer.str(segment.table);
@@ -56,20 +56,18 @@ export function encodeRowsSegment(segment: RowsSegment): Uint8Array {
     if (block.length === 0) {
       throw new Error('a rows-segment block must contain at least one row');
     }
-    const rowsWriter = new ByteWriter();
+    writer.u32(block.length);
+    const lengthOffset = writer.reserveU32();
     for (const row of block) {
       if (row.serverVersion < 1) {
         throw new Error(
           `a rows-segment row serverVersion must be >= 1, got ${row.serverVersion}`,
         );
       }
-      rowsWriter.i64(row.serverVersion);
-      writeRow(rowsWriter, segment.columns, row.values);
+      writer.i64(row.serverVersion);
+      writeRow(writer, segment.columns, row.values);
     }
-    const rows = rowsWriter.finish();
-    writer.u32(block.length);
-    writer.u32(rows.length);
-    writer.raw(rows);
+    writer.patchByteLength(lengthOffset);
   }
   writer.u32(0);
   return writer.finish();
@@ -77,13 +75,7 @@ export function encodeRowsSegment(segment: RowsSegment): Uint8Array {
 
 export function decodeRowsSegment(bytes: Uint8Array): RowsSegment {
   const reader = new ByteReader(bytes);
-  const magic = reader.raw(4);
-  if (
-    magic[0] !== MAGIC_BYTES[0] ||
-    magic[1] !== MAGIC_BYTES[1] ||
-    magic[2] !== MAGIC_BYTES[2] ||
-    magic[3] !== MAGIC_BYTES[3]
-  ) {
+  if (reader.u32() !== MAGIC_U32) {
     throw invalidInput('bad rows segment magic');
   }
   const formatVersion = reader.u16();
@@ -120,8 +112,7 @@ export function decodeRowsSegment(bytes: Uint8Array): RowsSegment {
       break;
     }
     const byteLength = reader.u32();
-    const rowBytes = reader.raw(byteLength);
-    const blockReader = new ByteReader(rowBytes);
+    const blockReader = new ByteReader(reader.view(byteLength));
     const block: SegmentRow[] = [];
     for (let i = 0; i < rowCount; i++) {
       const serverVersion = blockReader.i64();

@@ -45,6 +45,24 @@ describe('SSG2 rows segments (SPEC.md §5.2)', () => {
     expect(encodeRowsSegment(decoded)).toEqual(encoded);
   });
 
+  it('patches block lengths after growth and returns owned byte columns', () => {
+    const blob = new Uint8Array(1024).fill(42);
+    const segment: RowsSegment = {
+      ...SEGMENT,
+      blocks: [
+        [{ serverVersion: 1, values: ['a'.repeat(700), null, blob] }],
+        ...SEGMENT.blocks,
+      ],
+    };
+    const encoded = encodeRowsSegment(segment);
+    const backing = Buffer.alloc(encoded.length + 8);
+    backing.set(encoded, 4);
+    const view = backing.subarray(4, -4);
+    const decoded = decodeRowsSegment(view);
+    view.fill(0);
+    expect(decoded).toEqual(segment);
+  });
+
   it('round-trips an empty segment (header + end marker only)', () => {
     const empty: RowsSegment = {
       table: 'notes',

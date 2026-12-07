@@ -13,7 +13,7 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 
-use crate::primitives::parse_json_document;
+use crate::primitives::validate_json_document;
 
 /// Envelope version byte (§5.11).
 pub const ENVELOPE_VERSION: u8 = 0x01;
@@ -131,7 +131,7 @@ pub fn deserialize_plain(declared: DeclaredType, bytes: &[u8]) -> Result<PlainVa
                 .map_err(|_| DecryptError("decrypted value is not valid UTF-8".to_owned()))?
                 .to_owned();
             if declared == DeclaredType::Json {
-                parse_json_document(&text, "decrypted json")
+                validate_json_document(&text, "decrypted json")
                     .map_err(|_| DecryptError("decrypted json does not parse".to_owned()))?;
                 Ok(PlainValue::Json(text))
             } else if declared == DeclaredType::BlobRef {

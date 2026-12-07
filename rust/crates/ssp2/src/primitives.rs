@@ -2,6 +2,8 @@
 //! little-endian fixed-width integers, `str`, `bytes`, `opt`, `bool`, `json`,
 //! canonical maps. Shared by the envelope codec and the SSG2 segment codec.
 
+use serde_core::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+
 use crate::error::{DecodeError, Result};
 use crate::util::utf16_lt;
 
@@ -23,11 +25,25 @@ const JSON_MAX_DEPTH: usize = 64;
 /// unpaired surrogate escapes. One lexical pass adds depth and the `\u0000`
 /// escape; a literal U+0000 is a control character that RFC 8259 rejects.
 pub fn parse_json_document(raw: &str, what: &str) -> Result<serde_json::Value> {
-    let value = serde_json::from_str(raw).map_err(|_| {
+    let value = parse_json(raw, what)?;
+    check_json_limits(raw, what)?;
+    Ok(value)
+}
+
+pub(crate) fn validate_json_document(raw: &str, what: &str) -> Result<()> {
+    parse_json::<DiscardJson>(raw, what)?;
+    check_json_limits(raw, what)
+}
+
+fn parse_json<'de, T: Deserialize<'de>>(raw: &'de str, what: &str) -> Result<T> {
+    serde_json::from_str(raw).map_err(|_| {
         DecodeError::invalid(format!(
             "{what} is not a JSON document under the validity rule"
         ))
-    })?;
+    })
+}
+
+fn check_json_limits(raw: &str, what: &str) -> Result<()> {
     let text = raw.as_bytes();
     let (mut depth, mut at) = (0usize, 0usize);
     while at < text.len() {
@@ -59,7 +75,59 @@ pub fn parse_json_document(raw: &str, what: &str) -> Result<serde_json::Value> {
         }
         at += 1;
     }
-    Ok(value)
+    Ok(())
+}
+
+/// Discard each parsed value while retaining serde_json's number and string
+/// checks. IgnoredAny skips binary64 overflow and unpaired surrogate checks.
+pub(crate) struct DiscardJson;
+
+impl<'de> Deserialize<'de> for DiscardJson {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> {
+        de.deserialize_any(DiscardJson)
+    }
+}
+
+impl<'de> Visitor<'de> for DiscardJson {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self, A::Error> {
+        while map.next_entry::<Self, Self>()?.is_some() {}
+        Ok(self)
+    }
 }
 
 /// A raw `json`-typed value: validated to parse as a JSON document at decode
@@ -185,7 +253,7 @@ impl<'a> Reader<'a> {
     /// fidelity.
     pub fn json(&mut self, what: &str) -> Result<RawJson> {
         let s = self.str(what)?;
-        parse_json_document(&s, what)?;
+        validate_json_document(&s, what)?;
         Ok(RawJson(s))
     }
 
@@ -270,6 +338,18 @@ impl Writer {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
+    pub(crate) fn reserve_u32(&mut self) -> usize {
+        let offset = self.buf.len();
+        self.u32(0);
+        offset
+    }
+
+    pub(crate) fn patch_byte_length(&mut self, offset: usize) {
+        let start = offset + 4;
+        let length = u32::try_from(self.buf.len() - start).expect("block length exceeds u32");
+        self.buf[offset..start].copy_from_slice(&length.to_le_bytes());
+    }
+
     pub fn i32(&mut self, v: i32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
@@ -328,7 +408,7 @@ impl Writer {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_json_document;
+    use super::{parse_json_document, validate_json_document, DiscardJson};
 
     fn nested(open: &str, close: &str, depth: usize) -> String {
         format!("{}{}", open.repeat(depth), close.repeat(depth))
@@ -372,7 +452,17 @@ mod tests {
                 r#""\ud800x""#.into(),
                 false,
             ),
-            ("escaped surrogate pair", r#""😀""#.into(), true),
+            ("escaped surrogate pair", r#""\ud83d\ude00""#.into(), true),
+            (
+                "escaped surrogate pair in a key",
+                r#"{"\uD83D\uDE00":0}"#.into(),
+                true,
+            ),
+            (
+                "high surrogate before another high surrogate",
+                r#""\ud800\ud800""#.into(),
+                false,
+            ),
             ("unpaired surrogate key", r#"{"\ud800":1}"#.into(), false),
             ("U+0000 escape", r#""\u0000""#.into(), false),
             ("U+0000 key", r#"{"\u0000":1}"#.into(), false),
@@ -432,6 +522,11 @@ mod tests {
             ("byte order mark", "\u{feff}1".into(), false),
         ];
         for (name, raw, valid) in probes {
+            assert_eq!(
+                validate_json_document(&raw, "probe").is_ok(),
+                valid,
+                "{name}"
+            );
             match parse_json_document(&raw, "probe") {
                 Ok(_) => assert!(valid, "{name}: accepted, expected a rejection"),
                 Err(error) => {
@@ -439,6 +534,28 @@ mod tests {
                     assert_eq!(error.code.as_str(), "sync.invalid_request", "{name}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn full_row_validation_preserves_serde_json_acceptance() {
+        for raw in [
+            nested("[", "]", 65),
+            nested("[", "]", 127),
+            nested("[", "]", 128),
+            r#"{"a":"\u0000","a":"\ud83d\ude00"}"#.into(),
+            r#"{"a":"\ud800","a":"ok"}"#.into(),
+            r#"{"a":1e999,"a":1}"#.into(),
+            r#"{"a":"\ud800\u0000"}"#.into(),
+            r#"{"a":"\ud800\u😀"}"#.into(),
+            r#"{"a":"\ud800é"}"#.into(),
+            r#"{"$serde_json::private::RawValue":"literal key"}"#.into(),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<DiscardJson>(&raw).is_ok(),
+                serde_json::from_str::<serde_json::Value>(&raw).is_ok(),
+                "{raw}"
+            );
         }
     }
 

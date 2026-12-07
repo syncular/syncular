@@ -64,6 +64,19 @@ export class ByteWriter {
     this.#view.setUint32(offset, value, true);
   }
 
+  reserveU32(): number {
+    return this.#reserve(4);
+  }
+
+  /** Set the reserved u32 to the byte count written after it. */
+  patchByteLength(offset: number): void {
+    const length = this.#length - offset - 4;
+    if (length < 0 || length > 0xffffffff) {
+      throw new Error('block length out of range');
+    }
+    this.#view.setUint32(offset, length, true);
+  }
+
   i32(value: number): void {
     if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) {
       throw new Error(`i32 out of range: ${value}`);
@@ -105,6 +118,16 @@ export class ByteWriter {
     this.#buffer.set(value, offset);
   }
 
+  /** Reserve a zeroed bitmap and return its offset for setBit. */
+  reserveBitmap(bits: number): number {
+    return this.#reserve(Math.ceil(bits / 8));
+  }
+
+  setBit(offset: number, bit: number): void {
+    const index = offset + (bit >> 3);
+    this.#buffer[index] = this.#buffer[index]! | (1 << (bit & 7));
+  }
+
   opt<T>(value: T | undefined, write: (value: T) => void): void {
     if (value === undefined) {
       this.u8(0);
@@ -122,12 +145,12 @@ export class ByteWriter {
 /** Bounds-checked little-endian reader. Failures throw `DecodeError`. */
 export class ByteReader {
   #data: Uint8Array;
-  #view: DataView;
+  #numeric: DataView;
   #position = 0;
 
   constructor(data: Uint8Array) {
     this.#data = data;
-    this.#view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    this.#numeric = new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
 
   get remaining(): number {
@@ -146,23 +169,23 @@ export class ByteReader {
   }
 
   u8(): number {
-    return this.#view.getUint8(this.#take(1));
+    return this.#numeric.getUint8(this.#take(1));
   }
 
   u16(): number {
-    return this.#view.getUint16(this.#take(2), true);
+    return this.#numeric.getUint16(this.#take(2), true);
   }
 
   u32(): number {
-    return this.#view.getUint32(this.#take(4), true);
+    return this.#numeric.getUint32(this.#take(4), true);
   }
 
   i32(): number {
-    return this.#view.getInt32(this.#take(4), true);
+    return this.#numeric.getInt32(this.#take(4), true);
   }
 
   i64(): number {
-    const value = this.#view.getBigInt64(this.#take(8), true);
+    const value = this.#numeric.getBigInt64(this.#take(8), true);
     if (value > MAX_SAFE_I64 || value < MIN_SAFE_I64) {
       throw invalidInput(`i64 outside the safe-integer contract: ${value}`);
     }
@@ -170,7 +193,7 @@ export class ByteReader {
   }
 
   f64(): number {
-    return this.#view.getFloat64(this.#take(8), true);
+    return this.#numeric.getFloat64(this.#take(8), true);
   }
 
   bool(): boolean {
@@ -183,7 +206,14 @@ export class ByteReader {
 
   raw(size: number): Uint8Array {
     const offset = this.#take(size);
-    return this.#data.slice(offset, offset + size);
+    // Buffer.slice aliases the input. Invoke the typed-array copy directly.
+    return Uint8Array.prototype.slice.call(this.#data, offset, offset + size);
+  }
+
+  /** Borrow bytes for immediate decoding. Use raw for retained values. */
+  view(size: number): Uint8Array {
+    const offset = this.#take(size);
+    return this.#data.subarray(offset, offset + size);
   }
 
   bytes(): Uint8Array {
@@ -191,7 +221,7 @@ export class ByteReader {
   }
 
   str(): string {
-    const encoded = this.bytes();
+    const encoded = this.view(this.u32());
     try {
       return textDecoder.decode(encoded);
     } catch {

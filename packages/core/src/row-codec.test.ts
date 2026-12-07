@@ -69,6 +69,20 @@ describe('row codec (SPEC.md §2.4)', () => {
     expect(roundTrip(values)).toEqual(values);
   });
 
+  it('round-trips null and sparse presence bits past column 32', () => {
+    const columns: RowColumn[] = Array.from({ length: 41 }, (_, i) => ({
+      name: `c${i}`,
+      type: 'string',
+      nullable: i > 0,
+    }));
+    const values = columns.map((_, i) => (i === 40 ? null : `v${i}`));
+    const sparse = values.map((value, i) => (i === 2 ? undefined : value));
+    expect(decodeRow(columns, encodeRow(columns, values))).toEqual(values);
+    expect(
+      decodeSparseRow(columns, 0, encodeSparseRow(columns, 0, sparse)),
+    ).toEqual(sparse);
+  });
+
   it('distinguishes empty string from NULL', () => {
     const empty: RowValue[] = ['r-1', '', 0, 0, false, '""', new Uint8Array(0)];
     const nulls: RowValue[] = ['r-1', null, null, 0, false, null, null];
