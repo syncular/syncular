@@ -9,12 +9,14 @@
  */
 import type { IrColumnType } from './ir';
 import { pascalCase, snakeToCamel, stringLiteral, typeName } from './naming';
+import { type AnalyzedQuery, type QueryColumn } from './query';
 import {
-  type AnalyzedQuery,
-  type QueryColumn,
-  type QuerySyqlPlanBind,
-  syqlInput,
-} from './query';
+  type SyqlEmitBind,
+  type SyqlEmitControl,
+  syqlEmitPlan,
+  syqlStatementIndex,
+  syqlDefaultSortProfile,
+} from './syql-emit-plan';
 
 const DART_TYPE: Readonly<Record<IrColumnType, string>> = {
   string: 'String',
@@ -75,49 +77,36 @@ function syqlDartType(type: IrColumnType, nullable: boolean): string {
   return `${DART_TYPE[type]}${nullable ? '?' : ''}`;
 }
 
-function syqlControlActive(query: AnalyzedQuery, name: string): string {
-  const input = syqlInput(query, name);
-  const access = snakeToCamel(input.langName);
-  if (input.kind === 'value' && input.default === false) return access;
-  if (input.kind === 'value' && input.nullable) return `${access}.isPresent`;
-  if (input.kind === 'value' || input.kind === 'group') {
-    return `${access} != null`;
-  }
-  throw new Error(`${name} is not an activation control`);
+function syqlControlActive(control: SyqlEmitControl): string {
+  const access = snakeToCamel(control.name);
+  if (control.test === 'boolean') return access;
+  if (control.test === 'presence') return `${access}.isPresent`;
+  return `${access} != null`;
 }
 
-function syqlBindExpr(query: AnalyzedQuery, bind: QuerySyqlPlanBind): string {
+function syqlBindExpr(bind: SyqlEmitBind): string {
   if (bind.kind === 'condition-active') {
     return bind.controls
-      .map((control) => syqlControlActive(query, control))
+      .map((control) => syqlControlActive(control))
       .join(' && ');
   }
-  const input = syqlInput(query, bind.input);
+  const { input } = bind;
   const access = snakeToCamel(input.langName);
   if (bind.kind === 'limit') return `effective${typeName(access)}`;
   if (bind.kind === 'group-member') {
-    if (input.kind !== 'group') throw new Error('group bind/input mismatch');
-    const member = input.members.find(
-      (candidate) => candidate.name === bind.member,
-    );
-    if (member === undefined)
-      throw new Error(`unknown group member ${bind.member}`);
+    const { member } = bind;
     const memberAccess = `${access}.${snakeToCamel(member.langName)}`;
     const value = member.nullable
       ? optionalParamValue(member.type, memberAccess)
       : paramValue(member.type, memberAccess);
     return `${access} == null ? null : ${value}`;
   }
-  if (input.kind !== 'value') throw new Error('value bind/input mismatch');
-  if (input.default === false) return paramValue(input.type, access);
-  if (input.required) {
-    return input.nullable
-      ? optionalParamValue(input.type, access)
-      : paramValue(input.type, access);
-  }
-  return input.nullable
-    ? `${access}.isPresent ? ${optionalParamValue(input.type, `${access}.value`)} : null`
-    : optionalParamValue(input.type, access);
+  const { type } = bind.input;
+  if (bind.mode === 'boolean-default' || bind.mode === 'required')
+    return paramValue(type, access);
+  return bind.mode === 'presence'
+    ? `${access}.isPresent ? ${optionalParamValue(type, `${access}.value`)} : null`
+    : optionalParamValue(type, access);
 }
 
 function emitSyqlDartTypes(query: AnalyzedQuery): string[] {
@@ -148,8 +137,7 @@ function emitSyqlDartTypes(query: AnalyzedQuery): string[] {
 }
 
 function emitSyqlDartRunner(query: AnalyzedQuery): string[] {
-  const metadata = query.syql;
-  if (metadata === undefined) throw new Error('missing SYQL metadata');
+  const plan = syqlEmitPlan(query);
   const Row = `${typeName(query.name)}Row`;
   const Pascal = pascalCase(query.name);
   const lines: string[] = [];
@@ -160,7 +148,7 @@ function emitSyqlDartRunner(query: AnalyzedQuery): string[] {
     `/// Run the ${query.name} revision-1 SYQL query.`,
   );
   const args: string[] = [];
-  for (const input of metadata.inputs) {
+  for (const input of plan.inputs) {
     const name = snakeToCamel(input.langName);
     if (input.kind === 'value') {
       const type = syqlDartType(input.type, input.nullable);
@@ -174,9 +162,7 @@ function emitSyqlDartRunner(query: AnalyzedQuery): string[] {
     } else if (input.kind === 'group') {
       args.push(`${typeName(query.name)}${typeName(input.langName)}? ${name}`);
     } else if (input.kind === 'sort') {
-      const defaultCase =
-        input.profiles.find((profile) => profile.name === input.defaultProfile)
-          ?.langName ?? input.defaultProfile;
+      const defaultCase = syqlDefaultSortProfile(input).langName;
       const type = `${typeName(query.name)}${typeName(input.langName)}`;
       args.push(`${type} ${name} = ${type}.${snakeToCamel(defaultCase)}`);
     } else {
@@ -187,42 +173,36 @@ function emitSyqlDartRunner(query: AnalyzedQuery): string[] {
   lines.push(
     `List<${Row}> syncular${Pascal}Query(SyncularClient client${argsClause}) {`,
   );
-  const page = metadata.inputs.find((input) => input.kind === 'limit');
-  if (page?.kind === 'limit') {
+  const page = plan.limit;
+  if (page !== undefined) {
     const name = snakeToCamel(page.langName);
     lines.push(
       `  final effective${typeName(name)} = ${name} ?? ${page.defaultSize};`,
-      `  if (effective${typeName(name)} < 1 || effective${typeName(name)} > ${page.maxSize}) {`,
+      `  if (effective${typeName(name)} < ${page.minSize} || effective${typeName(name)} > ${page.maxSize}) {`,
       `    throw SyqlQueryInputException('SYQL_RUNTIME_INVALID_LIMIT', ${quote(`${query.name}: invalid limit`)});`,
       '  }',
     );
   }
-  if (metadata.plan.backend === 'variants') {
+  if (plan.dispatch.usesMask) {
     lines.push('  var activationMask = 0;');
-    metadata.plan.activationControls.forEach((control, index) => {
+    plan.dispatch.controls.forEach((control) => {
       lines.push(
-        `  if (${syqlControlActive(query, control)}) activationMask |= ${2 ** index};`,
+        `  if (${syqlControlActive(control)}) activationMask |= ${control.bit};`,
       );
     });
   }
-  const sort = metadata.inputs.find((input) => input.kind === 'sort');
-  const profileCount = sort?.kind === 'sort' ? sort.profiles.length : 1;
+  const sort = plan.sort;
   const sortIndex =
-    sort?.kind === 'sort' ? `${snakeToCamel(sort.langName)}.index` : '0';
-  const index =
-    metadata.plan.backend === 'variants'
-      ? `activationMask * ${profileCount} + ${sortIndex}`
-      : sortIndex;
+    sort !== undefined ? `${snakeToCamel(sort.langName)}.index` : '0';
+  const index = syqlStatementIndex(plan.dispatch, sortIndex, 'activationMask');
   lines.push(
     `  final statementIndex = ${index};`,
     '  late final String sql;',
     '  late final List<Object?> params;',
     '  switch (statementIndex) {',
   );
-  metadata.plan.statements.forEach((statement, statementIndex) => {
-    const binds = statement.binds
-      .map((bind) => syqlBindExpr(query, bind))
-      .join(', ');
+  plan.statements.forEach((statement, statementIndex) => {
+    const binds = statement.binds.map((bind) => syqlBindExpr(bind)).join(', ');
     lines.push(
       `    case ${statementIndex}: sql = ${quote(statement.positionalSql)}; params = <Object?>[${binds}]; break;`,
     );

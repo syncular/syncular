@@ -22,9 +22,14 @@ import {
   type AnalyzedQuery,
   authorityDeclaration,
   type QueryParam,
-  type QuerySyqlPlanBind,
-  syqlInput,
 } from './query';
+import {
+  type SyqlEmitBind,
+  type SyqlEmitControl,
+  syqlEmitPlan,
+  syqlStatementIndex,
+  syqlDefaultSortProfile,
+} from './syql-emit-plan';
 
 const TS_TYPE: Readonly<Record<IrColumnType, string>> = {
   string: 'string',
@@ -187,54 +192,42 @@ function syqlTsTypeCheck(
   return nullable ? `${expression} === null || (${check})` : check;
 }
 
-function syqlControlActive(
-  query: AnalyzedQuery,
-  control: string,
-  params: string,
-): string {
-  const input = syqlInput(query, control);
-  const access = `${params}.${propertyKey(input.langName)}`;
-  if (input.kind === 'value' && input.default === false)
-    return `${access} === true`;
-  if (input.kind === 'value' || input.kind === 'group') {
-    return `${access} !== undefined`;
-  }
-  throw new Error(`${control} is not an activation control`);
+function syqlControlActive(control: SyqlEmitControl, params: string): string {
+  const access = `${params}.${propertyKey(control.name)}`;
+  return control.test === 'boolean'
+    ? `${access} === true`
+    : `${access} !== undefined`;
 }
 
-function syqlBindExpr(
-  query: AnalyzedQuery,
-  bind: QuerySyqlPlanBind,
-  params: string,
-): string {
+function syqlBindExpr(bind: SyqlEmitBind, params: string): string {
   if (bind.kind === 'condition-active') {
     return bind.controls
-      .map((control) => syqlControlActive(query, control, params))
+      .map((control) => syqlControlActive(control, params))
       .join(' && ');
   }
-  const input = syqlInput(query, bind.input);
+  const { input } = bind;
   const access = `${params}.${propertyKey(input.langName)}`;
   if (bind.kind === 'limit') {
-    if (input.kind !== 'limit') throw new Error('limit bind/input mismatch');
-    return `${access} ?? ${input.defaultSize}`;
+    return `${access} ?? ${bind.input.defaultSize}`;
   }
   if (bind.kind === 'group-member') {
-    if (input.kind !== 'group') throw new Error('group bind/input mismatch');
-    const member = input.members.find(
-      (candidate) => candidate.name === bind.member,
-    );
-    if (member === undefined)
-      throw new Error(`unknown group member ${bind.member}`);
+    const { member } = bind;
     return `${access}?.${propertyKey(member.langName)} ?? null`;
   }
-  if (input.kind !== 'value') throw new Error('value bind/input mismatch');
-  if (input.default === false) return `${access} ?? false`;
-  if (input.required) return access;
-  return input.nullable ? `${access}?.value ?? null` : `${access} ?? null`;
+  if (bind.mode === 'boolean-default') return `${access} ?? false`;
+  if (bind.mode === 'required' || bind.mode === 'required-nullable')
+    return access;
+  return bind.mode === 'presence'
+    ? `${access}?.value ?? null`
+    : `${access} ?? null`;
 }
 
-function emitSyqlValidation(query: AnalyzedQuery, Params: string): string[] {
-  const inputs = query.syql?.inputs ?? [];
+function emitSyqlValidation(
+  query: AnalyzedQuery,
+  Params: string,
+  plan: ReturnType<typeof syqlEmitPlan>,
+): string[] {
+  const { inputs, limit } = plan;
   const lines: string[] = [];
   lines.push(
     `function ${query.name}Validate(raw?: ${Params}): ${Params} {`,
@@ -280,9 +273,9 @@ function emitSyqlValidation(query: AnalyzedQuery, Params: string): string[] {
       lines.push(
         `  if (${access} !== undefined && ![${input.profiles.map((profile) => quote(profile.langName)).join(', ')}].includes(${access})) throw new SyqlInputError('SYQL_RUNTIME_INVALID_SORT', ${quote(`${query.name}: invalid sort profile`)});`,
       );
-    } else {
+    } else if (limit !== undefined) {
       lines.push(
-        `  if (${access} !== undefined && (!Number.isSafeInteger(${access}) || ${access} < 1 || ${access} > ${input.maxSize})) throw new SyqlInputError('SYQL_RUNTIME_INVALID_LIMIT', ${quote(`${query.name}: limit must be an integer from 1 through ${input.maxSize}`)});`,
+        `  if (${access} !== undefined && (!Number.isSafeInteger(${access}) || ${access} < ${limit.minSize} || ${access} > ${limit.maxSize})) throw new SyqlInputError('SYQL_RUNTIME_INVALID_LIMIT', ${quote(`${query.name}: limit must be an integer from ${limit.minSize} through ${limit.maxSize}`)});`,
       );
     }
   }
@@ -291,11 +284,10 @@ function emitSyqlValidation(query: AnalyzedQuery, Params: string): string[] {
 }
 
 function emitSyqlQuery(query: AnalyzedQuery, hash: string): string {
-  const metadata = query.syql;
-  if (metadata === undefined) throw new Error('missing SYQL metadata');
+  const plan = syqlEmitPlan(query);
   const Row = `${pascalCase(query.name)}Row`;
   const Params = `${pascalCase(query.name)}Params`;
-  const inputs = metadata.inputs;
+  const inputs = plan.inputs;
   const hasParams = inputs.length > 0;
   const requiresParams = inputs.some(
     (input) => input.kind === 'value' && input.required,
@@ -352,7 +344,7 @@ function emitSyqlQuery(query: AnalyzedQuery, hash: string): string {
       }
     }
     lines.push('}', '');
-    lines.push(...emitSyqlValidation(query, Params), '');
+    lines.push(...emitSyqlValidation(query, Params, plan), '');
   }
 
   lines.push(
@@ -370,17 +362,17 @@ function emitSyqlQuery(query: AnalyzedQuery, hash: string): string {
     ? `QueryRelationPlan & { bind: (params: ${Params}) => QueryValue[] }`
     : 'QueryRelationPlan & { bind: () => QueryValue[] }';
   lines.push(`const ${query.name}Statements: (${statementType})[] = [`);
-  for (const statement of metadata.plan.statements) {
+  for (const statement of plan.statements) {
     const binds = statement.binds
-      .map((bind) => syqlBindExpr(query, bind, 'params'))
+      .map((bind) => syqlBindExpr(bind, 'params'))
       .join(', ');
     lines.push(
       `  { sql: ${quote(statement.positionalSql)}, relations: ${JSON.stringify(statement.relations)}, bind: (${hasParams ? 'params' : ''}) => [${binds}] },`,
     );
   }
   lines.push('];');
-  const sort = inputs.find((input) => input.kind === 'sort');
-  if (sort?.kind === 'sort') {
+  const sort = plan.sort;
+  if (sort !== undefined) {
     lines.push(
       `const ${query.name}SortIndexes = { ${sort.profiles.map((profile, index) => `${propertyKey(profile.langName)}: ${index}`).join(', ')} } as const;`,
     );
@@ -390,24 +382,24 @@ function emitSyqlQuery(query: AnalyzedQuery, hash: string): string {
   );
   if (validated !== undefined) lines.push(`  const params = ${validated};`);
   let maskExpression = '0';
-  if (metadata.plan.backend === 'variants') {
+  if (plan.dispatch.usesMask) {
     lines.push('  let mask = 0;');
-    metadata.plan.activationControls.forEach((control, index) => {
+    plan.dispatch.controls.forEach((control) => {
       lines.push(
-        `  if (${syqlControlActive(query, control, 'params')}) mask |= ${2 ** index};`,
+        `  if (${syqlControlActive(control, 'params')}) mask |= ${control.bit};`,
       );
     });
     maskExpression = 'mask';
   }
   let sortExpression = '0';
-  const profileCount = sort?.kind === 'sort' ? sort.profiles.length : 1;
-  if (sort?.kind === 'sort') {
-    sortExpression = `${query.name}SortIndexes[params.${propertyKey(sort.langName)} ?? ${quote(sort.profiles.find((profile) => profile.name === sort.defaultProfile)?.langName ?? sort.defaultProfile)}]`;
+  if (sort !== undefined) {
+    sortExpression = `${query.name}SortIndexes[params.${propertyKey(sort.langName)} ?? ${quote(syqlDefaultSortProfile(sort).langName)}]`;
   }
-  const indexExpression =
-    metadata.plan.backend === 'variants'
-      ? `${maskExpression} * ${profileCount} + ${sortExpression}`
-      : sortExpression;
+  const indexExpression = syqlStatementIndex(
+    plan.dispatch,
+    sortExpression,
+    maskExpression,
+  );
   lines.push(
     `  const statement = ${query.name}Statements[${indexExpression}];`,
     `  if (statement === undefined) throw new Error('invalid generated SYQL statement index');`,
@@ -432,18 +424,12 @@ function emitSyqlQuery(query: AnalyzedQuery, hash: string): string {
   );
 
   const paramsType = hasParams ? Params : 'undefined';
-  const defaultStatement = metadata.plan.statements.find(
-    (statement) =>
-      (statement.activationMask === undefined ||
-        statement.activationMask === 0) &&
-      (sort?.kind !== 'sort' || statement.sortProfile === sort.defaultProfile),
-  );
   lines.push(
     `/** Revisioned reactive descriptor for \`useQuery(${query.name}Query${hasParams ? ', params' : ''})\`. */`,
     `export const ${query.name}Query: NamedQuery<${Row}, ${paramsType}> = {`,
     `  id: ${quote(`${hash}/${query.name}`)},`,
     `  hasParams: ${hasParams},`,
-    `  sql: ${quote(defaultStatement?.positionalSql ?? query.positionalSql)},`,
+    `  sql: ${quote(plan.defaultStatement?.positionalSql ?? query.positionalSql)},`,
     `  mapRow: ${query.name}MapRow,`,
   );
   if (hasParams) {

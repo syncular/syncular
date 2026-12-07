@@ -934,6 +934,8 @@ out-of-range limits before querying.
 
 Generated Dart query runners decode every result row. A missing required
 result value or a malformed result value fails the query during decoding.
+Generated Swift and Kotlin query runners fail with
+`client.query_result_decode_failed` when their row decoder rejects a result.
 
 Exact integers remain exact: TypeScript SYQL APIs use `bigint`; Swift uses
 `Int64`; Kotlin uses `Long`; Dart uses `int`; Rust uses `i64`. Generated Rust

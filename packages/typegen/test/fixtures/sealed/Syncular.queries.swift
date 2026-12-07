@@ -42,10 +42,14 @@ public struct ClinicPatientsRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.givenNames = row["givenNames"]?.stringValue
+        let givenNames = row["givenNames"]?.stringValue
+        if givenNames == nil, let value = row["givenNames"], value != .null { return nil }
+        self.givenNames = givenNames
         guard let ward = row["ward"]?.stringValue else { return nil }
         self.ward = ward
-        self.sealedKey = row["sealedKey"]?.stringValue
+        let sealedKey = row["sealedKey"]?.stringValue
+        if sealedKey == nil, let value = row["sealedKey"], value != .null { return nil }
+        self.sealedKey = sealedKey
     }
 }
 
@@ -58,8 +62,12 @@ public struct PatientDisplayRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let patientId = row["patientId"]?.stringValue else { return nil }
         self.patientId = patientId
-        self.displayName = row["displayName"]?.stringValue
-        self.displayOrder = row["displayOrder"]?.numberValue.map(Int.init)
+        let displayName = row["displayName"]?.stringValue
+        if displayName == nil, let value = row["displayName"], value != .null { return nil }
+        self.displayName = displayName
+        let displayOrder = row["displayOrder"]?.numberValue.flatMap { Int(exactly: $0) }
+        if displayOrder == nil, let value = row["displayOrder"], value != .null { return nil }
+        self.displayOrder = displayOrder
     }
 }
 
@@ -71,7 +79,9 @@ public struct ReadablePatientsRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.givenNames = row["givenNames"]?.stringValue
+        let givenNames = row["givenNames"]?.stringValue
+        if givenNames == nil, let value = row["givenNames"], value != .null { return nil }
+        self.givenNames = givenNames
     }
 }
 
@@ -83,9 +93,12 @@ public enum SealedSchemaQueries {
     /// Run the clinicPatients named query (SELECT-only).
     public static func clinicPatients(client: SyncularClient, clinicId: String) throws -> [ClinicPatientsRow] {
         let params: [JSONValue] = [.string(clinicId)]
-        return try client.query(clinicPatientsSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ClinicPatientsRow(row: fields)
+        return try client.query(clinicPatientsSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ClinicPatientsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("clinicPatients")]))
+            }
+            return decoded
         }
     }
 
@@ -93,16 +106,19 @@ public enum SealedSchemaQueries {
 
     /// Run the patientDisplay revision-1 SYQL query.
     public static func patientDisplay(client: SyncularClient, term: String) throws -> [PatientDisplayRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select __syql_fts_1.__syql_fts_source_1 AS \"patientId\", display_name AS \"displayName\", display_order AS \"displayOrder\" from patient_display JOIN (SELECT id AS __syql_fts_rowid_1, source_id AS __syql_fts_source_1 FROM _syncular_fts_patient_display) AS __syql_fts_1 ON __syql_fts_1.__syql_fts_rowid_1 = patient_display.rowid where patient_display match ? order by __syql_fts_1.__syql_fts_source_1", [.string(term)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return PatientDisplayRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = PatientDisplayRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("patientDisplay")]))
+            }
+            return decoded
         }
     }
 
@@ -110,16 +126,19 @@ public enum SealedSchemaQueries {
 
     /// Run the readablePatients revision-1 SYQL query.
     public static func readablePatients(client: SyncularClient, clinicId: String) throws -> [ReadablePatientsRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select patients.id, patients.given_names AS \"givenNames\" from patients where patients.clinic_id = ? and patients._sync_sealed_key is null order by patients.id", [.string(clinicId)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ReadablePatientsRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ReadablePatientsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("readablePatients")]))
+            }
+            return decoded
         }
     }
 }

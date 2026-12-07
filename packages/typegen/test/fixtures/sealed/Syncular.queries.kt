@@ -6,6 +6,7 @@ package dev.syncular.sealed
 
 import dev.syncular.JsonValue
 import dev.syncular.SyncularClient
+import dev.syncular.SyncularException
 
 sealed class SyncularQueryPresence<out T> {
     object Absent : SyncularQueryPresence<Nothing>()
@@ -27,7 +28,7 @@ private fun queryRowBytes(value: JsonValue?): ByteArray? {
     val hex = value?.get("\$bytes")?.string ?: return null
     if (hex.length % 2 != 0) return null
     return ByteArray(hex.length / 2) { i ->
-        hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        hex.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: return null
     }
 }
 
@@ -45,10 +46,13 @@ data class ClinicPatientsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ClinicPatientsRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val givenNames = row["givenNames"]?.string
+            if (givenNames == null && row["givenNames"]?.let { it != JsonValue.Null } == true) return null
             val ward = row["ward"]?.string ?: return null
             val sealedKey = row["sealedKey"]?.string
+            if (sealedKey == null && row["sealedKey"]?.let { it != JsonValue.Null } == true) return null
             return ClinicPatientsRow(id, givenNames, ward, sealedKey)
         }
     }
@@ -62,9 +66,12 @@ data class PatientDisplayRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): PatientDisplayRow? {
+            if (row !is JsonValue.Obj) return null
             val patientId = row["patientId"]?.string ?: return null
             val displayName = row["displayName"]?.string
+            if (displayName == null && row["displayName"]?.let { it != JsonValue.Null } == true) return null
             val displayOrder = row["displayOrder"]?.number?.toLong()
+            if (displayOrder == null && row["displayOrder"]?.let { it != JsonValue.Null } == true) return null
             return PatientDisplayRow(patientId, displayName, displayOrder)
         }
     }
@@ -77,8 +84,10 @@ data class ReadablePatientsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ReadablePatientsRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val givenNames = row["givenNames"]?.string
+            if (givenNames == null && row["givenNames"]?.let { it != JsonValue.Null } == true) return null
             return ReadablePatientsRow(id, givenNames)
         }
     }
@@ -92,7 +101,9 @@ object SealedSchemaQueries {
         /** Run the clinicPatients named query (SELECT-only). */
         fun clinicPatients(client: SyncularClient, clinicId: String): List<ClinicPatientsRow> {
             val params = listOf(JsonValue.of(clinicId))
-            return client.query(clinicPatientsSql, params).mapNotNull { ClinicPatientsRow.fromRow(it) }
+            return client.query(clinicPatientsSql, params).map { row ->
+                ClinicPatientsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("clinicPatients")))
+            }
         }
 
         val patientDisplayTables = listOf("patient_display")
@@ -105,7 +116,9 @@ object SealedSchemaQueries {
                 0 -> Pair("select __syql_fts_1.__syql_fts_source_1 AS \"patientId\", display_name AS \"displayName\", display_order AS \"displayOrder\" from patient_display JOIN (SELECT id AS __syql_fts_rowid_1, source_id AS __syql_fts_source_1 FROM _syncular_fts_patient_display) AS __syql_fts_1 ON __syql_fts_1.__syql_fts_rowid_1 = patient_display.rowid where patient_display match ? order by __syql_fts_1.__syql_fts_source_1", listOf(JsonValue.of(term)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { PatientDisplayRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                PatientDisplayRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("patientDisplay")))
+            }
         }
 
         val readablePatientsTables = listOf("patients")
@@ -118,6 +131,8 @@ object SealedSchemaQueries {
                 0 -> Pair("select patients.id, patients.given_names AS \"givenNames\" from patients where patients.clinic_id = ? and patients._sync_sealed_key is null order by patients.id", listOf(JsonValue.of(clinicId)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { ReadablePatientsRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                ReadablePatientsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("readablePatients")))
+            }
         }
 }

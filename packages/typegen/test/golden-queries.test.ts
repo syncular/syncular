@@ -92,6 +92,21 @@ describe('named-query emitter goldens', () => {
     });
   }
 
+  test('Swift and Kotlin SQL and SYQL runners surface row decode errors', () => {
+    const swift = outputFor(QUERY_FILES.swift);
+    const kotlin = outputFor(QUERY_FILES.kotlin);
+    expect(swift).not.toContain('.compactMap');
+    expect(kotlin).not.toContain('.mapNotNull');
+    for (const query of ['booleanResults', 'facilityDocs']) {
+      expect(swift).toContain(
+        `throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("${query}")]))`,
+      );
+      expect(kotlin).toContain(
+        `throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("${query}")))`,
+      );
+    }
+  });
+
   test('all five query files appear in outputs after the schema files', () => {
     const names = generate(FIXTURE).outputs.map((o) => o.path.split('/').pop());
     // schema outputs then query outputs, one queries file per emitter.
@@ -422,9 +437,38 @@ describe('native toolchains accept the committed goldens', () => {
   };
 
   test.skipIf(!toolchains.includes('swift'))(
-    'swiftc parses every Swift golden',
+    'swiftc typechecks the Swift goldens with the binding',
     () => {
-      for (const file of goldens('.swift')) accepts(['swiftc', '-parse', file]);
+      const binding = join(import.meta.dir, '../../../bindings/swift/Sources');
+      const sources = join(binding, 'Syncular');
+      const headers = join(binding, 'CSyncularFFI/include');
+      const out = mkdtempSync(join(tmpdir(), 'syncular-swift-golden-'));
+      try {
+        accepts([
+          'swiftc',
+          '-emit-module',
+          '-module-name',
+          'Syncular',
+          '-I',
+          headers,
+          ...readdirSync(sources)
+            .filter((name) => name.endsWith('.swift'))
+            .map((name) => join(sources, name)),
+          '-emit-module-path',
+          join(out, 'Syncular.swiftmodule'),
+        ]);
+        accepts([
+          'swiftc',
+          '-typecheck',
+          '-I',
+          out,
+          '-I',
+          headers,
+          ...goldens('.swift'),
+        ]);
+      } finally {
+        rmSync(out, { recursive: true, force: true });
+      }
     },
   );
 
