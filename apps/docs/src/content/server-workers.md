@@ -110,7 +110,7 @@ D1 writes are not stateless. Every push must serialize before row reads, validat
 
 A plain `new D1ServerStorage(env.DB)` fails closed before every push, whether or not a `commitValidator` is present. A custom coordinator may pass `{ pushApplySerialized: true }`; a stateless Worker must not.
 
-Declare a class that delegates to `SyncularRealtimeHost`, and pass a `realtime` factory to `createWorkersFetchHandler`. Its namespace coordinates HTTP `/sync` and also handles WebSocket upgrades.
+Declare a Durable Object class that delegates to `SyncularRealtimeHost`. Pass a `realtime` factory to `createWorkersFetchHandler` to use that namespace for HTTP `/sync` and WebSocket upgrades. For a prefixed route, set `realtime.path` to the full path, such as `/api/realtime`. The handler ignores trailing slashes when matching the upgrade path.
 
 ```ts title="src/worker.ts"
 import {

@@ -14,8 +14,10 @@ import { decodeRow, type PushOperation } from '@syncular/core';
 import { limitsOf, type SyncServerConfig } from './context';
 import { SyncError } from './errors';
 import { blobIdsInRow, processPushOperationsWithTrace } from './push';
+import { serveNotReadyError } from './readiness';
 import { compileSchema } from './schema';
-import { StorageQueryError } from './storage-errors';
+import { serveGateRefusal } from './storage';
+import { retainRollbackFailure, StorageQueryError } from './storage-errors';
 
 export interface EraseScopeValueOptions {
   readonly partition: string;
@@ -54,12 +56,7 @@ export async function eraseScopeValue(
   const maxRows = options.maxRows ?? 200;
   const listRows = storage.listScopeValueRows?.bind(storage);
   const eraseHistory = storage.eraseScopeValueHistory?.bind(storage);
-  const listReferences = storage.listRowsReferencingBlob?.bind(storage);
-  if (
-    listRows === undefined ||
-    eraseHistory === undefined ||
-    listReferences === undefined
-  ) {
+  if (listRows === undefined || eraseHistory === undefined) {
     throw new StorageQueryError('sync.storage.erase_unsupported');
   }
   const schema = compileSchema(config.schema);
@@ -114,18 +111,23 @@ export async function eraseScopeValue(
           // Re-read under the partition lock: a row may have moved or gone.
           const stored = await tx.getRow(target.table, target.rowId);
           if (stored?.scopes[variable] !== value) continue;
-          const table = schema.tables.get(target.table)!;
-          for (const blobId of blobIdsInRow(
-            table,
-            decodeRow(table.columns, stored.payload),
-          )) {
-            blobIds.add(blobId);
+          if (config.blobs !== undefined) {
+            const table = schema.tables.get(target.table)!;
+            for (const blobId of blobIdsInRow(
+              table,
+              decodeRow(table.columns, stored.payload),
+            )) {
+              blobIds.add(blobId);
+            }
           }
           operations.push({
             table: target.table,
             op: 'delete',
             rowId: target.rowId,
           });
+        }
+        if (blobIds.size > 0 && tx.hasBlobReferences === undefined) {
+          throw new StorageQueryError('sync.storage.erase_unsupported');
         }
         rowsErased = operations.length;
         return operations;
@@ -139,10 +141,42 @@ export async function eraseScopeValue(
         : new Error('eraseScopeValue: the erasure commit was not applied');
     }
     const blobsErased: string[] = [];
-    for (const blobId of blobIds) {
-      if ((await listReferences(partition, blobId)).length > 0) continue;
-      await config.blobs?.delete(partition, blobId);
-      blobsErased.push(blobId);
+    const blobs = config.blobs;
+    if (blobs !== undefined && blobIds.size > 0) {
+      // The row deletes must be durable before removing bytes. Reacquire the
+      // push lock to cover both the recheck and the external deletion.
+      const tx = await storage.begin(partition);
+      try {
+        // Empty admission takes the same lock as a push and checks D1's
+        // external serialization, without staging any commit.
+        const { gate } = await tx.preparePushApply(
+          'syncular.erase',
+          [],
+          schema.version,
+        );
+        const refusal = serveGateRefusal(
+          gate,
+          schema.version,
+          config.checkpoints,
+        );
+        if (refusal !== undefined) throw serveNotReadyError(refusal);
+        if (tx.hasBlobReferences === undefined) {
+          throw new StorageQueryError('sync.storage.erase_unsupported');
+        }
+        for (const blobId of blobIds) {
+          if (await tx.hasBlobReferences(blobId)) continue;
+          await blobs.delete(partition, blobId);
+          blobsErased.push(blobId);
+        }
+        await tx.commit();
+      } catch (error) {
+        try {
+          await tx.rollback();
+        } catch (rollbackError) {
+          retainRollbackFailure(error, rollbackError);
+        }
+        throw error;
+      }
     }
     return {
       rowsErased,

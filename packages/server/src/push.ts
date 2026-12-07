@@ -23,6 +23,7 @@ import {
   decodeRow,
   decodeSparseRow,
   encodeRow,
+  encodeSparseRow,
   type PushOperation,
   type PushOperationResult,
   type PushResultFrame,
@@ -285,8 +286,13 @@ async function runValidator(
           'write validator returned a column that is not server-owned',
         );
       }
-      // The column's own codec refuses a value of the wrong type.
-      encodeRow([table.columns[index]!], [value]);
+      // A server-owned value must pass the same admission checks as a push.
+      const columns = [table.columns[index]!];
+      const [validated] = decodeSparseRow(
+        columns,
+        0,
+        encodeSparseRow(columns, 0, [value]),
+      );
       if (
         storedValues !== undefined &&
         table.scopePatterns.some((pattern) => pattern.columnIndex === index) &&
@@ -294,7 +300,7 @@ async function runValidator(
       ) {
         throw new Error('write validator changed a scope column on update');
       }
-      values[index] = value;
+      values[index] = validated ?? null;
       present[index] = true;
     }
   } catch (error) {

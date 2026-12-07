@@ -198,12 +198,6 @@ async function downloadBlob(
   if (!isBlobId(blobId)) {
     throw syncError('blob.not_found', 'malformed blobId (§5.9.1)');
   }
-  // Existence first (a HEAD), authorization second, bytes last: no blob byte
-  // is read for an actor the reference index does not authorize (§5.9.5).
-  if (!(await store.has(ctx.partition, blobId))) {
-    throw syncError('blob.not_found', 'unknown blob (§5.9.5)');
-  }
-
   // §5.9.5 authorization: resolve once, then test referencing rows.
   const listRows = ctx.storage.listRowsReferencingBlob;
   if (listRows === undefined) {
@@ -280,6 +274,9 @@ async function downloadBlob(
   // bytes. When configured, issue it and return NO bytes — the client fetches
   // the URL directly. Never before the check, never a capability from the id.
   if (ctx.blobSignedUrls !== undefined) {
+    if (!(await store.has(ctx.partition, blobId))) {
+      throw syncError('blob.not_found', 'unknown blob (§5.9.5)');
+    }
     const issued = await issueBlobUrl(ctx.blobSignedUrls, {
       partition: ctx.partition,
       blobId,

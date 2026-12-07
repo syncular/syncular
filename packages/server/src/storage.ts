@@ -1225,6 +1225,8 @@ export interface StorageTransaction {
    * transaction, so a migration cannot interleave between them.
    */
   readServeGate(runningSchemaVersion: number): Promise<ServeGate>;
+  /** Check the reference index on the connection holding the partition lock. */
+  hasBlobReferences?(blobId: string): Promise<boolean>;
   /**
    * Blob reference index (§5.9.4) — ADDITIVE, optional. Set the blobIds a
    * row currently references (empty = clear), replacing any prior entries

@@ -6652,7 +6652,9 @@ export class SyncClient {
         const columns =
           this.#schema.tables.get(operation?.table ?? '')?.columns ?? [];
         const values =
-          columns.length === 0 ? [] : decodeRow(columns, result.serverRow);
+          columns.length === 0 || result.serverRow.length === 0
+            ? []
+            : decodeRow(columns, result.serverRow);
         const conflict: ConflictRecord = definedObject({
           clientCommitId: frame.clientCommitId,
           opIndex: result.opIndex,
@@ -6662,10 +6664,7 @@ export class SyncClient {
           message: result.message,
           serverVersion: result.serverVersion,
           serverRow: Object.fromEntries(
-            columns.map((column, index) => [
-              column.name,
-              values[index] ?? null,
-            ]),
+            values.map((value, index) => [columns[index]!.name, value]),
           ),
           // §6.3: the presence-layout bitmap names the present columns whose
           // `column_version` exceeded `baseVersion`; a custom merge

@@ -493,6 +493,7 @@ describe('delta delivery (§8.2)', () => {
 
     // The shared client loop caught up through a pull on another binding.
     session.handleMessage(JSON.stringify({ type: 'ack', cursor: 3 }));
+    await session.drain();
     expect(session.lastKnownSeq).toBe(3);
     Object.assign(t.ctx, { realtime: hub });
 
@@ -667,6 +668,24 @@ describe('delta delivery (§8.2)', () => {
     ).toBe(latest);
   });
 
+  test('negative and future acknowledgements leave the session and record alone', async () => {
+    const t = makeContext();
+    const { session } = await connectedSession(t, makeHub(t));
+    const record = await t.storage.getClientRecord('part-1', 'client-1');
+    const before = [session.cursor, session.lastKnownSeq, session.wakePending];
+    const advance = spyOn(t.storage, 'advanceClientCursor');
+    session.handleMessage(JSON.stringify({ type: 'ack', cursor: -1 }));
+    session.handleMessage(JSON.stringify({ type: 'ack', cursor: 100 }));
+    await session.drain();
+    expect([session.cursor, session.lastKnownSeq, session.wakePending]).toEqual(
+      before,
+    );
+    expect(advance).not.toHaveBeenCalled();
+    expect(await t.storage.getClientRecord('part-1', 'client-1')).toEqual(
+      record,
+    );
+  });
+
   test('delayed acknowledgements preserve a newer registration list', async () => {
     const t = makeContext();
     const hub = makeHub(t);
@@ -680,15 +699,20 @@ describe('delta delivery (§8.2)', () => {
       return task;
     };
     try {
-      session.handleMessage(JSON.stringify({ type: 'ack', cursor: 42 }));
+      await sync(
+        t,
+        [pushCommit('c1', [upsert('tasks', 't1', taskRow('t1', 'p1'))])],
+        { clientId: 'writer' },
+      );
+      session.handleMessage(JSON.stringify({ type: 'ack', cursor: 1 }));
       expect(pending).toHaveLength(1);
       const record = await t.storage.getClientRecord('part-1', 'client-1');
       if (!record) throw new Error('expected registered client');
       const units = [{ project_id: 'p2' }];
       const updated = {
         ...record,
-        cursor: 4,
-        catchingUp: [{ id: unitId({ project_id: 'p2' }), cursor: 50 }],
+        cursor: 0,
+        catchingUp: [{ id: unitId({ project_id: 'p2' }), cursor: 1 }],
         registration: { units, digest: registrationDigest(units) },
       };
       await t.storage.putClientRecord('part-1', updated);
@@ -696,7 +720,7 @@ describe('delta delivery (§8.2)', () => {
       await Promise.all(pending);
       expect(await t.storage.getClientRecord('part-1', 'client-1')).toEqual({
         ...updated,
-        cursor: 42,
+        cursor: 1,
       });
     } finally {
       gate.resolve();
@@ -849,7 +873,7 @@ describe('control-plane drain (§8.2)', () => {
       persisted += 1;
     };
 
-    session.handleMessage(JSON.stringify({ type: 'ack', cursor: 7 }));
+    session.handleMessage(JSON.stringify({ type: 'ack', cursor: 0 }));
     const drained = session.drain();
     // The write is still gated, so nothing has landed yet.
     expect(persisted).toBe(0);
@@ -858,7 +882,7 @@ describe('control-plane drain (§8.2)', () => {
     expect(persisted).toBe(1);
     expect(
       (await t.storage.getClientRecord('part-1', 'client-1'))?.cursor,
-    ).toBe(7);
+    ).toBe(0);
   });
 
   test('a persistence failure surfaces through drain instead of vanishing', async () => {
@@ -870,7 +894,7 @@ describe('control-plane drain (§8.2)', () => {
       throw new Error('storage offline');
     };
 
-    session.handleMessage(JSON.stringify({ type: 'ack', cursor: 3 }));
+    session.handleMessage(JSON.stringify({ type: 'ack', cursor: 0 }));
     await expect(session.drain()).rejects.toThrow('storage offline');
     // A later drain is clean: the failure was reported once.
     await session.drain();
@@ -1372,7 +1396,14 @@ describe('presence (§8.6)', () => {
       }),
     );
     expect(lastPresence(b.wire)?.kind).toBe('join');
-    a.session.close();
+    // The final document releases the partition entry in the registry.
+    const deleted = spyOn(Map.prototype, 'delete');
+    try {
+      a.session.close();
+      expect(deleted).toHaveBeenCalledWith(a.session.partition);
+    } finally {
+      deleted.mockRestore();
+    }
     expect(lastPresence(b.wire)?.kind).toBe('leave');
   });
 

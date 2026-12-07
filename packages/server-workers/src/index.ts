@@ -104,7 +104,7 @@ export interface WorkersRealtimeOptions {
     | RealtimeUpgradeIdentity
     | undefined
     | Promise<RealtimeUpgradeIdentity | undefined>;
-  /** The mount path segment for the upgrade route; default `/realtime`. */
+  /** The full upgrade route path; default `/realtime`. */
   readonly path?: string;
   /**
    * Origins a browser upgrade may come from, such as
@@ -291,7 +291,7 @@ export function createWorkersFetchHandler<Env = unknown>(
     }
     if (options.admin !== undefined) {
       const admin = await options.admin(env, ctx);
-      const path = admin.path ?? '/admin';
+      const path = (admin.path ?? '/admin').replace(/\/+$/, '');
       const url = new URL(request.url);
       if (url.pathname === path || url.pathname.startsWith(`${path}/`)) {
         const routePath = url.pathname.slice(path.length);
@@ -414,9 +414,9 @@ async function handleRealtimeUpgrade(
   request: Request,
   realtime: WorkersRealtimeOptions,
 ): Promise<Response | undefined> {
-  const path = realtime.path ?? '/realtime';
-  const url = new URL(request.url);
-  if (url.pathname !== path && !url.pathname.endsWith(path)) return undefined;
+  const path = (realtime.path ?? '/realtime').replace(/\/+$/, '');
+  const pathname = new URL(request.url).pathname.replace(/\/+$/, '');
+  if (pathname !== path) return undefined;
   if (request.method !== 'GET') return undefined;
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
     return new Response('expected a websocket upgrade', { status: 426 });

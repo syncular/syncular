@@ -22,6 +22,8 @@ import {
   type ServerSchema,
   SqliteServerStorage,
   type SyncRequestContext,
+  type SyncularServerEvent,
+  SyncError,
   s3PresignedBlobUrls,
 } from '@syncular/server';
 import { pgliteExecutor } from '@syncular/server/pglite';
@@ -86,6 +88,77 @@ function baseCtx(
 }
 
 describe('handleBlobDownload authorization (§5.9.5)', () => {
+  test('only authorized downloads can distinguish missing blobs', async () => {
+    const storage = new SqliteServerStorage();
+    const blobs = new MemoryBlobStore();
+    const bytes = new Uint8Array([1]);
+    const present = await blobIdFor(bytes);
+    const missing = await blobIdFor(new Uint8Array([2]));
+    await blobs.put(PARTITION, present, bytes, NOW);
+    const forbidden = { code: 'blob.forbidden', httpStatus: 403 };
+    const download = (
+      blobId: string,
+      overrides?: Partial<SyncRequestContext>,
+    ) => handleBlobDownload(baseCtx(storage, blobs, overrides), blobId);
+
+    await expect(download(present)).rejects.toMatchObject(forbidden);
+    await expect(download(missing)).rejects.toMatchObject(forbidden);
+    await seedReferencedBlob(storage, missing, 'p1');
+    await expect(
+      download(missing, { resolveScopes: () => ({}) }),
+    ).rejects.toMatchObject(forbidden);
+    await expect(download(missing)).rejects.toMatchObject({
+      code: 'blob.not_found',
+      httpStatus: 404,
+    });
+    await expect(
+      download(missing, {
+        blobSignedUrls: {
+          presign() {
+            throw new Error('an absent object must not be signed');
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'blob.not_found', httpStatus: 404 });
+  });
+
+  test('a throwing resolver denies the download and emits its failure', async () => {
+    const storage = new SqliteServerStorage();
+    const blobs = new MemoryBlobStore();
+    const bytes = new Uint8Array([3]);
+    const blobId = await blobIdFor(bytes);
+    await blobs.put(PARTITION, blobId, bytes, NOW);
+    await seedReferencedBlob(storage, blobId, 'p1');
+
+    for (const error of [
+      new Error('resolver offline'),
+      new SyncError('sync.invalid_request'),
+    ]) {
+      const events: SyncularServerEvent[] = [];
+      const ctx = baseCtx(storage, blobs, {
+        resolveScopes() {
+          throw error;
+        },
+        events: {
+          emit: (event) => {
+            events.push(event);
+          },
+        },
+      });
+      await expect(handleBlobDownload(ctx, blobId)).rejects.toMatchObject({
+        code: 'blob.forbidden',
+        httpStatus: 403,
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'scopes.resolve_failed',
+          phase: 'blob-download',
+          message: error.message,
+        }),
+      );
+    }
+  });
+
   test('serves bytes when a referencing row authorizes the actor', async () => {
     const storage = new SqliteServerStorage();
     const blobs = new MemoryBlobStore();

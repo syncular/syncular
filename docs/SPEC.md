@@ -2690,8 +2690,9 @@ Erasure runs in budgeted steps; the host repeats the step until it reports
    holding the rows delete them on their next pull, and the binding's latest
    scoped change, which pins the sqlite-lane bootstrap (§4.7), moves past
    every segment built before the erasure.
-   After the commit the step deletes every blob that a deleted row referenced
-   and no row references any more.
+   After the commit, the step rechecks references under the partition write
+   lock and holds it through deletion of each blob that no row references.
+   A step without a blob store reports no deleted blobs.
 2. **History.** Once no row of the binding is left, the step removes, under
    the partition write lock, up to `maxRows` upsert change records per table
    at or below the current `maxCommitSeq` whose scopes bind `variable` to
@@ -2700,9 +2701,11 @@ Erasure runs in budgeted steps; the host repeats the step until it reports
    the conflicting row's payload (`serverRow`) from up to `maxRows` stored
    conflict results (§6.3) of the table whose conflict authorization scopes
    bind `variable` to `value`; a replay of such a result carries an empty
-   `serverRow`. Delete change records stay: a client whose cursor precedes
-   the erasure needs them to drop its rows. The step reports `done` when it
-   removed nothing.
+   `serverRow`. Clients expose an empty row map for this result. A replay
+   through a schema window that lacks the conflict's table carries an empty
+   `serverRow` and an empty conflict bitmap. The log keeps delete change
+   records for clients whose cursors precede the erasure. The step reports
+   `done` when it removed nothing.
 
 An incremental pull from any cursor at or above the horizon after a finished
 erasure returns no upsert payload of the binding, and a bootstrap of the
@@ -4404,9 +4407,8 @@ DECISION (2026-11-25): until 0.107.1 the check was the §3.4 write-path
 check, so an actor holding only a read-only scope pulled a row and its
 `blob_ref` and then got `blob.forbidden` for the blob.
 
-- **Inline delivery.** Without signed URLs the server checks that the blob
-  exists, runs the authorization rule above, and only then reads the
-  bytes; it streams them as stored with identity encoding and
+- **Inline delivery.** After authorization passes, the server reads the
+  blob and streams it as stored with identity encoding and
   `Content-Length`. It answers them with the media type the blob store
   recorded for the blob (§5.9.3), so a
   browser element that points at the route (`<img src>`) renders them.
@@ -4418,7 +4420,9 @@ check, so an actor holding only a read-only scope pulled a row and its
   JSON content type on a download response is reserved for the signed-URL
   envelope below. A client reads the body once and treats it as the
   envelope only when it is JSON with a string `url`.
-- **Unknown blob** (no object stored) ⇒ HTTP 404 `blob.not_found`.
+- **Unknown blob.** An authorized download with no object in the blob
+  store answers HTTP 404 `blob.not_found`. The server checks authorization
+  before checking object existence for either delivery mode.
   A client MUST classify only an actual HTTP 404 from the blob download
   endpoint as `blob.not_found`. Network, TLS, body-read, and other HTTP failures
   retain their transport or authorization meaning. A failed signed-URL fetch
@@ -9184,7 +9188,10 @@ socket for continuity.
   `{"type":"ack","cursor":<highest contiguously applied commitSeq>}`.
   The ack is the sole client→server control message and is recognized
   by its `"type":"ack"` field (client→server messages carry `type`,
-  not `event` — §8.1).
+  not `event` — §8.1). The server ignores acks with negative cursors.
+  An ack beyond the session's observed sequence must be within the
+  partition's committed log for the session's epoch before it advances
+  session state or the client record.
   The server uses acks to trim its per-connection replay buffer (if it
   keeps one) and to update the client cursor record (§4.5) without an
   HTTP pull. The storage update MUST atomically advance the cursor and

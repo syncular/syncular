@@ -247,6 +247,10 @@ describe('server-owned columns (§6.7)', () => {
     const faults: [Validator, string][] = [
       [() => ({ body: 'rewritten' }), 'sync.constraint_violation'],
       [() => ({ actor_label: 7 }), 'sync.constraint_violation'],
+      [
+        () => ({ actor_label: 'invalid\u0000label' }),
+        'sync.constraint_violation',
+      ],
       [() => ({ activity_window_id: '' }), 'sync.constraint_violation'],
       [
         () => {
@@ -289,6 +293,59 @@ describe('server-owned columns (§6.7)', () => {
     });
     expect((await stored('e1'))?.values[5]).toBe('w-day1');
   });
+
+  test.each([
+    ['json', '{'],
+    ['float', Number.POSITIVE_INFINITY],
+    ['blob_ref', '{"blobId":"invalid","byteLength":2}'],
+  ] as const)(
+    'rejects invalid %s values returned by a validator',
+    async (type, value) => {
+      const columns = EVENT_COLUMNS.map((column) =>
+        column.name === 'actor_label' ? { ...column, type } : column,
+      );
+      const t = makeContext({
+        schema: { version: 2, tables: [{ ...EVENTS, columns }] },
+        validators: {
+          domain_events: () => ({
+            actor_label: value,
+            activity_window_id: 'w1',
+          }),
+        },
+      });
+      t.scopes.value = { facility_id: ['f1'] };
+      const bytes = requestBytes(
+        [
+          pushCommit('invalid', [
+            upsert(
+              'domain_events',
+              'e1',
+              encodeSparseRow(columns, 0, [
+                'e1',
+                'f1',
+                'day1',
+                null,
+                null,
+                null,
+              ]),
+            ),
+          ]),
+        ],
+        'client-1',
+        2,
+      );
+      const response = decodeMessage(await handleSyncRequest(bytes, t.ctx));
+      if (response.msgKind !== 'response') throw new Error('expected response');
+      expect(pushResults(response)[0]?.results[0]).toMatchObject({
+        status: 'error',
+        code: 'sync.constraint_violation',
+        message: 'write validator failed',
+      });
+      expect(
+        await t.storage.getRow('part-1', 'domain_events', 'e1'),
+      ).toBeUndefined();
+    },
+  );
 
   test('a registered command write takes the validator values; a rescope keeps the stored ones', async () => {
     type Input = {
@@ -369,8 +426,8 @@ describe('server-owned columns (§6.7)', () => {
           ],
         });
     expect(owned({ nullable: true })).not.toThrow();
+    expect(owned({ nullable: false })).toThrow('must be nullable');
     for (const refused of [
-      owned({ nullable: false }),
       owned({ name: 'id' }),
       owned({ name: 'facility_id', nullable: true }),
       owned({ type: 'crdt', crdtType: 'yjs-doc' }),

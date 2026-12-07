@@ -1,3 +1,4 @@
+import { bytesToBase64 } from '@syncular/core';
 import { validateCommitPruneQuery } from './prune';
 import { StorageQueryError } from './storage-errors';
 import type {
@@ -731,10 +732,6 @@ async function hasSourceChangesAboveOn(
   return horizonSeq > seq ? 'unverifiable' : 'clean';
 }
 
-function toBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64');
-}
-
 interface PostgresCheckpointRecord {
   partition: string;
   name: string;
@@ -1056,7 +1053,8 @@ function addAppends(
         op: change.op === 'upsert' ? 1 : 2,
         version: change.rowVersion,
         scopes: change.scopes,
-        payload: change.payload === undefined ? null : toBase64(change.payload),
+        payload:
+          change.payload === undefined ? null : bytesToBase64(change.payload),
       });
       const key = `${change.table}\u0000${change.rowId}`;
       if (change.op === 'delete' && !live.has(key)) {
@@ -1973,6 +1971,15 @@ class PostgresTransaction implements StorageTransaction {
       [this.#partition, rowId, table],
       'write',
     );
+  }
+
+  async hasBlobReferences(blobId: string): Promise<boolean> {
+    this.#assertOpen();
+    const { rows } = await this.#client.query(
+      'SELECT 1 FROM sync_blob_refs WHERE partition=$1 AND blob_id=$2 LIMIT 1',
+      [this.#partition, blobId],
+    );
+    return rows.length > 0;
   }
 
   setBlobRefs(

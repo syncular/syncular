@@ -22,6 +22,7 @@ import {
   seedMutations,
 } from '@syncular/server';
 import { pgliteExecutor } from '@syncular/server/pglite';
+import { BunSqliteDatabase } from '../src/sqlite-bun-driver';
 import { D1DatabaseDouble } from './d1-double';
 
 const PARTITION = 'part-1';
@@ -296,6 +297,81 @@ describe('eraseScopeValue', () => {
       );
     });
   }
+
+  test.each(['with a blob store', 'without a blob store'] as const)(
+    'erases a last reference %s',
+    async (mode) => {
+      const db = new BunSqliteDatabase();
+      const storage = new SqliteServerStorage(db);
+      const blobs = new MemoryBlobStore();
+      const enteredDelete = Promise.withResolvers<boolean>();
+      const releaseDelete = Promise.withResolvers<void>();
+      const deleteBlob = blobs.delete.bind(blobs);
+      blobs.delete = async (partition, blobId) => {
+        enteredDelete.resolve(db.native.inTransaction);
+        await releaseDelete.promise;
+        await deleteBlob(partition, blobId);
+      };
+      const config: SyncServerConfig = {
+        schema: SCHEMA,
+        storage,
+        segments: new MemorySegmentStore(),
+        resolveScopes: () => ({ project_id: ['*'], org_id: ['*'] }),
+      };
+      const withBlobs = { ...config, blobs };
+      const bytes = new Uint8Array([9]);
+      const blobId = await blobIdFor(bytes);
+      await blobs.put(PARTITION, blobId, bytes, 0);
+      const seed = (id: string, project: string) =>
+        seedMutations(
+          withBlobs,
+          { partition: PARTITION, actorId: 'writer', commitId: id },
+          [
+            {
+              table: 'files',
+              op: 'upsert',
+              values: {
+                id,
+                org_id: 'o1',
+                project_id: project,
+                file: JSON.stringify({ blobId, byteLength: 1 }),
+              },
+            },
+          ],
+        );
+      await seed('f1', 'p1');
+
+      const erasing = eraseScopeValue(
+        mode === 'with a blob store' ? withBlobs : config,
+        { partition: PARTITION, variable: 'project_id', value: 'p1' },
+      );
+      if (mode === 'without a blob store') {
+        expect((await erasing).blobsErased).toEqual([]);
+        expect(await blobs.has(PARTITION, blobId)).toBe(true);
+        return;
+      }
+
+      try {
+        expect(
+          await Promise.race([
+            enteredDelete.promise,
+            erasing.then(() => false),
+          ]),
+        ).toBe(true);
+        const pushing = seed('f2', 'p2');
+        releaseDelete.resolve();
+        await expect(pushing).rejects.toMatchObject({ code: 'blob.not_found' });
+        expect((await erasing).blobsErased).toEqual([blobId]);
+        expect(await storage.getRow(PARTITION, 'files', 'f2')).toBeUndefined();
+        expect(
+          await storage.listRowsReferencingBlob(PARTITION, blobId),
+        ).toEqual([]);
+      } finally {
+        releaseDelete.resolve();
+        await erasing;
+      }
+    },
+  );
 
   test('rejects an undeclared variable, an empty value and an oversized budget', async () => {
     const config: SyncServerConfig = {

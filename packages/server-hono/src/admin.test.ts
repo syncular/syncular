@@ -4,7 +4,7 @@
  * static console page. Driven through Hono's in-process fetch dispatch (the
  * same allowance as index.test.ts — no socket).
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
   encodeMessage,
   encodeSparseRow,
@@ -378,6 +378,41 @@ describe('SSE event stream', () => {
     expect(text).toContain('data: ');
     expect(text).toContain('"type":"push.applied"');
     await reader.cancel();
+  });
+
+  test('aborting the request releases the subscription and heartbeat', async () => {
+    const ring = new RingBufferEvents();
+    const subscribe = ring.subscribe.bind(ring);
+    let subscriptions = 0;
+    ring.subscribe = (listener) => {
+      const unsubscribe = subscribe(listener);
+      subscriptions += 1;
+      return () => {
+        unsubscribe();
+        subscriptions -= 1;
+      };
+    };
+    const storage = new SqliteServerStorage();
+    await storage.touchPartition('part-1', 0, TEST_LOG_EPOCH);
+    const routes = createSyncularAdminRoutes(
+      new SyncularAdmin({ storage, segments: new MemorySegmentStore(), ring }),
+      { authorize: () => true },
+    );
+    const abort = new AbortController();
+    const response = await routes.request('/events/stream', {
+      signal: abort.signal,
+    });
+    expect(response.status).toBe(200);
+    expect(subscriptions).toBe(1);
+    const clear = spyOn(globalThis, 'clearInterval');
+    try {
+      abort.abort();
+      expect(subscriptions).toBe(0);
+      expect(clear).toHaveBeenCalledTimes(1);
+    } finally {
+      clear.mockRestore();
+      await response.body?.cancel();
+    }
   });
 
   test('the stream is guarded like every other route', async () => {

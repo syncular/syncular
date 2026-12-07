@@ -115,15 +115,20 @@ export interface CanonicalRequestArgs {
   readonly payloadHash: string;
 }
 
+function lowercaseHeaders(
+  headers: Readonly<Record<string, string>> = {},
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
+  );
+}
+
 export function canonicalRequest(args: CanonicalRequestArgs): {
   text: string;
   signedHeaders: string;
 } {
-  const entries = Object.entries(args.headers)
-    .map(
-      ([name, value]) =>
-        [name.toLowerCase(), value.trim().replace(/\s+/g, ' ')] as const,
-    )
+  const entries = Object.entries(lowercaseHeaders(args.headers))
+    .map(([name, value]) => [name, value.trim().replace(/\s+/g, ' ')] as const)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const signedHeaders = entries.map(([name]) => name).join(';');
   const text = [
@@ -186,18 +191,21 @@ export async function signRequest(
 ): Promise<Record<string, string>> {
   const service = args.service ?? 's3';
   const { amzDate, dateStamp } = amzTimestamps(args.nowMs);
-  const added: Record<string, string> = {
+  const headers: Record<string, string> = {
+    ...lowercaseHeaders(args.headers),
     'x-amz-content-sha256': args.payloadHash,
     'x-amz-date': amzDate,
     ...(args.credentials.sessionToken !== undefined
       ? { 'x-amz-security-token': args.credentials.sessionToken }
       : {}),
   };
+  delete headers.host;
+  delete headers.authorization;
   const { text, signedHeaders } = canonicalRequest({
     method: args.method,
     canonicalPath: args.url.pathname,
     query: args.url.searchParams,
-    headers: { ...args.headers, ...added, host: args.url.host },
+    headers: { ...headers, host: args.url.host },
     payloadHash: args.payloadHash,
   });
   const scope = `${dateStamp}/${args.region}/${service}/aws4_request`;
@@ -209,8 +217,7 @@ export async function signRequest(
     stringToSign: await stringToSign(amzDate, scope, text),
   });
   return {
-    ...args.headers,
-    ...added,
+    ...headers,
     authorization: `AWS4-HMAC-SHA256 Credential=${args.credentials.accessKeyId}/${scope},SignedHeaders=${signedHeaders},Signature=${signature}`,
   };
 }
@@ -248,13 +255,10 @@ export async function presignUrl(args: PresignArgs): Promise<URL> {
   );
   url.searchParams.set('X-Amz-Date', amzDate);
   url.searchParams.set('X-Amz-Expires', String(args.expiresSeconds));
-  const headers = { ...args.headers, host: url.host };
+  const headers = { ...lowercaseHeaders(args.headers), host: url.host };
   url.searchParams.set(
     'X-Amz-SignedHeaders',
-    Object.keys(headers)
-      .map((name) => name.toLowerCase())
-      .sort()
-      .join(';'),
+    Object.keys(headers).sort().join(';'),
   );
   if (args.credentials.sessionToken !== undefined) {
     url.searchParams.set('X-Amz-Security-Token', args.credentials.sessionToken);

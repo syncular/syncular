@@ -484,7 +484,9 @@ export function createSyncularAdminRoutes(
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const signal = c.req.raw.signal;
     const stop = (): void => {
+      signal.removeEventListener('abort', stop);
       unsubscribe?.();
       unsubscribe = undefined;
       if (heartbeat !== undefined) clearInterval(heartbeat);
@@ -501,6 +503,11 @@ export function createSyncularAdminRoutes(
             stop(); // the consumer went away mid-enqueue
           }
         };
+        if (signal.aborted) {
+          controller.close();
+          return;
+        }
+        signal.addEventListener('abort', stop, { once: true });
         controller.enqueue(encoder.encode('retry: 2000\n\n'));
         for (const event of admin
           .events({ ...filter, limit: backlogLimit })

@@ -7,7 +7,7 @@ import { check, checkEqual } from '../checks';
 import { task } from '../fixture';
 import { rawPull, responseLive } from '../raw';
 import type { Scenario } from '../scenario';
-import { seedTasks, syncIdle } from './util';
+import { seedTasks, syncFails, syncIdle } from './util';
 
 const BOTH = { project_id: ['p1', 'p2'] } as const;
 
@@ -80,6 +80,50 @@ export const erasureScenarios: readonly Scenario[] = [
         changes.map((change) => `${change.op}:${change.rowId}`).sort(),
         ['delete:t1', 'delete:t2'],
         'the log of the binding holds the erasure deletes and no payload',
+      );
+    },
+  },
+  {
+    name: 'erasure/replayed-conflict-has-no-server-row',
+    specRefs: ['§4.6.1', '§6.3'],
+    requires: ['erasure'],
+    async run(ctx) {
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: 'client-a',
+        allowed: BOTH,
+      });
+      await seedTasks(ctx, [task('t1', 'p1', 'personal')]);
+      await a.api.subscribe({ project_id: 'p1' });
+      await syncIdle(a);
+      await seedTasks(ctx, [task('t1', 'p1', 'new server value')]);
+      const stale = await a.api.patch(
+        'tasks',
+        't1',
+        { title: 'stale edit' },
+        1,
+      );
+      a.faults.dropNextResponses = 1;
+      await syncFails(
+        a,
+        'transport.lost',
+        'the original conflict response is lost',
+      );
+
+      await ctx.server.eraseScopeValue!('project_id', 'p1', 1);
+      await syncIdle(a);
+      const conflict = (await a.api.conflicts()).find(
+        (value) => value.clientCommitId === stale,
+      );
+      checkEqual(
+        conflict?.serverRow,
+        {},
+        'the replay preserves the conflict without the erased row',
+      );
+      checkEqual(
+        await a.api.pendingCommitIds(),
+        [],
+        'the conflict settles the pending commit',
       );
     },
   },
