@@ -342,6 +342,11 @@ analyzed result type throws `QueryResultDecodeError`. Raw `client.query()` and
 The Dart runner decodes every result row with `fromRow`. A missing required
 column throws `FormatException`. Invalid result types throw during decoding.
 
+Swift and Kotlin runners fail the query if a result row fails to decode.
+Swift throws `SyncularError` and Kotlin throws `SyncularException`. Both
+carry the code `client.query_result_decode_failed` and the query name in
+`details.query`.
+
 Each Rust query is a snake-case module. `Params::new` takes the required inputs,
 and `select(&params)` exposes the exact checked SQL and binds for diagnostics.
 `run` executes a typed local read, and `snapshot` returns typed rows, the local

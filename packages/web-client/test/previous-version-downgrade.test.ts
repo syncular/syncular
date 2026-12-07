@@ -326,19 +326,13 @@ describe('RFC 0005 separate-file regression against the real 8b22d819 binary', (
     );
     expect(oldIndexSource).not.toContain('previous-version');
     expect(oldIndexSource).not.toContain('previousVersionContext');
-    // The executed binary really has no sweep; HEAD does.
+    // The executed binary predates the container sweep.
     expect(
       readFileSync(
         join(oldRoot!, 'packages', 'web-client', 'src', 'client.ts'),
         'utf8',
       ),
     ).not.toContain('sweepPreviousVersionContainer');
-    expect(
-      readFileSync(
-        join(REPO_ROOT, 'packages', 'web-client', 'src', 'client.ts'),
-        'utf8',
-      ),
-    ).toContain('sweepPreviousVersionContainer');
 
     // 4. Run the OLD binary in-process against the same database path with the
     //    OLD V1 schema, so it performs its own §7.4.3 schema-changing reset.

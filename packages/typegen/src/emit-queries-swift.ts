@@ -14,12 +14,14 @@
  */
 import type { IrColumnType } from './ir';
 import { snakeToCamel, stringLiteral, typeName } from './naming';
+import { type AnalyzedQuery, type QueryColumn } from './query';
 import {
-  type AnalyzedQuery,
-  type QueryColumn,
-  type QuerySyqlPlanBind,
-  syqlInput,
-} from './query';
+  type SyqlEmitBind,
+  type SyqlEmitControl,
+  syqlEmitPlan,
+  syqlStatementIndex,
+  syqlDefaultSortProfile,
+} from './syql-emit-plan';
 
 const SWIFT_TYPE: Readonly<Record<IrColumnType, string>> = {
   string: 'String',
@@ -46,7 +48,7 @@ function rowAccessor(column: QueryColumn): string {
     case 'blob_ref':
       return `${key}?.stringValue`;
     case 'integer':
-      return `${key}?.numberValue.map(Int.init)`;
+      return `${key}?.numberValue.flatMap { Int(exactly: $0) }`;
     case 'float':
       return `${key}?.numberValue`;
     case 'boolean':
@@ -94,57 +96,42 @@ function syqlSwiftType(type: IrColumnType, nullable: boolean): string {
   return `${SYQL_SWIFT_TYPE[type]}${nullable ? '?' : ''}`;
 }
 
-function syqlControlActive(query: AnalyzedQuery, name: string): string {
-  const input = syqlInput(query, name);
-  const access = snakeToCamel(input.langName);
-  if (input.kind === 'value' && input.default === false) return access;
-  if (input.kind === 'value' && input.nullable) {
-    return `${access}.isPresent`;
-  }
-  if (input.kind === 'value' || input.kind === 'group') {
-    return `${access} != nil`;
-  }
-  throw new Error(`${name} is not an activation control`);
+function syqlControlActive(control: SyqlEmitControl): string {
+  const access = snakeToCamel(control.name);
+  if (control.test === 'boolean') return access;
+  if (control.test === 'presence') return `${access}.isPresent`;
+  return `${access} != nil`;
 }
 
 function syqlNullablePresenceBind(type: IrColumnType, access: string): string {
   return `{ () -> JSONValue in switch ${access} { case .absent: return .null; case .present(let value): return ${optionalParamValue(type, 'value')} } }()`;
 }
 
-function syqlBindExpr(query: AnalyzedQuery, bind: QuerySyqlPlanBind): string {
+function syqlBindExpr(bind: SyqlEmitBind): string {
   if (bind.kind === 'condition-active') {
     const active = bind.controls
-      .map((control) => syqlControlActive(query, control))
+      .map((control) => syqlControlActive(control))
       .join(' && ');
     return `.bool(${active})`;
   }
-  const input = syqlInput(query, bind.input);
+  const { input } = bind;
   const access = snakeToCamel(input.langName);
   if (bind.kind === 'limit')
     return `.number(Double(effective${typeName(access)}))`;
   if (bind.kind === 'group-member') {
-    if (input.kind !== 'group') throw new Error('group bind/input mismatch');
-    const member = input.members.find(
-      (candidate) => candidate.name === bind.member,
-    );
-    if (member === undefined)
-      throw new Error(`unknown group member ${bind.member}`);
+    const { member } = bind;
     const memberName = snakeToCamel(member.langName);
     const present = member.nullable
       ? optionalParamValue(member.type, `value.${memberName}`)
       : paramValue(member.type, `value.${memberName}`);
     return `${access}.map { value in ${present} } ?? .null`;
   }
-  if (input.kind !== 'value') throw new Error('value bind/input mismatch');
-  if (input.default === false) return paramValue(input.type, access);
-  if (input.required) {
-    return input.nullable
-      ? optionalParamValue(input.type, access)
-      : paramValue(input.type, access);
-  }
-  return input.nullable
-    ? syqlNullablePresenceBind(input.type, access)
-    : optionalParamValue(input.type, access);
+  const { type } = bind.input;
+  if (bind.mode === 'boolean-default' || bind.mode === 'required')
+    return paramValue(type, access);
+  return bind.mode === 'presence'
+    ? syqlNullablePresenceBind(type, access)
+    : optionalParamValue(type, access);
 }
 
 function emitSyqlSwiftTypes(query: AnalyzedQuery): string[] {
@@ -183,9 +170,21 @@ function emitSyqlSwiftTypes(query: AnalyzedQuery): string[] {
   return lines;
 }
 
+function emitQueryRows(query: AnalyzedQuery, queryArguments: string): string[] {
+  const Row = `${typeName(query.name)}Row`;
+  return [
+    `        return try client.query(${queryArguments}).map { row in`,
+    '            guard case let .object(fields) = row,',
+    `                  let decoded = ${Row}(row: fields) else {`,
+    `                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string(${quote(query.name)})]))`,
+    '            }',
+    '            return decoded',
+    '        }',
+  ];
+}
+
 function emitSyqlSwiftRunner(query: AnalyzedQuery): string[] {
-  const metadata = query.syql;
-  if (metadata === undefined) throw new Error('missing SYQL metadata');
+  const plan = syqlEmitPlan(query);
   const Row = `${typeName(query.name)}Row`;
   const lines: string[] = [];
   lines.push(
@@ -194,7 +193,7 @@ function emitSyqlSwiftRunner(query: AnalyzedQuery): string[] {
     `    /// Run the ${query.name} revision-1 SYQL query.`,
   );
   const args = ['client: SyncularClient'];
-  for (const input of metadata.inputs) {
+  for (const input of plan.inputs) {
     const name = snakeToCamel(input.langName);
     if (input.kind === 'value') {
       const type = syqlSwiftType(input.type, input.nullable);
@@ -208,9 +207,7 @@ function emitSyqlSwiftRunner(query: AnalyzedQuery): string[] {
         `${name}: ${typeName(query.name)}${typeName(input.langName)}? = nil`,
       );
     } else if (input.kind === 'sort') {
-      const defaultCase =
-        input.profiles.find((profile) => profile.name === input.defaultProfile)
-          ?.langName ?? input.defaultProfile;
+      const defaultCase = syqlDefaultSortProfile(input).langName;
       args.push(
         `${name}: ${typeName(query.name)}${typeName(input.langName)} = .${snakeToCamel(defaultCase)}`,
       );
@@ -221,41 +218,37 @@ function emitSyqlSwiftRunner(query: AnalyzedQuery): string[] {
   lines.push(
     `    public static func ${query.name}(${args.join(', ')}) throws -> [${Row}] {`,
   );
-  const page = metadata.inputs.find((input) => input.kind === 'limit');
-  if (page?.kind === 'limit') {
+  const page = plan.limit;
+  if (page !== undefined) {
     const name = snakeToCamel(page.langName);
     lines.push(
       `        let effective${typeName(name)} = ${name} ?? ${page.defaultSize}`,
-      `        guard effective${typeName(name)} >= 1 && effective${typeName(name)} <= ${page.maxSize} else {`,
+      `        guard effective${typeName(name)} >= ${page.minSize} && effective${typeName(name)} <= ${page.maxSize} else {`,
       `            throw SyncularQueryInputError(code: "SYQL_RUNTIME_INVALID_LIMIT", message: ${quote(`${query.name}: invalid limit`)})`,
       '        }',
     );
   }
-  if (metadata.plan.backend === 'variants') {
-    lines.push('        var activationMask = 0');
-    metadata.plan.activationControls.forEach((control, index) => {
+  if (plan.dispatch.usesMask) {
+    lines.push(
+      `        ${plan.dispatch.controls.length === 0 ? 'let' : 'var'} activationMask = 0`,
+    );
+    plan.dispatch.controls.forEach((control) => {
       lines.push(
-        `        if ${syqlControlActive(query, control)} { activationMask |= ${2 ** index} }`,
+        `        if ${syqlControlActive(control)} { activationMask |= ${control.bit} }`,
       );
     });
   }
-  const sort = metadata.inputs.find((input) => input.kind === 'sort');
-  const profileCount = sort?.kind === 'sort' ? sort.profiles.length : 1;
+  const sort = plan.sort;
   const sortIndex =
-    sort?.kind === 'sort' ? `${snakeToCamel(sort.langName)}.rawValue` : '0';
-  const index =
-    metadata.plan.backend === 'variants'
-      ? `activationMask * ${profileCount} + ${sortIndex}`
-      : sortIndex;
+    sort !== undefined ? `${snakeToCamel(sort.langName)}.rawValue` : '0';
+  const index = syqlStatementIndex(plan.dispatch, sortIndex, 'activationMask');
   lines.push(
     `        let statementIndex = ${index}`,
     '        let selected: (String, [JSONValue])',
     '        switch statementIndex {',
   );
-  metadata.plan.statements.forEach((statement, statementIndex) => {
-    const binds = statement.binds
-      .map((bind) => syqlBindExpr(query, bind))
-      .join(', ');
+  plan.statements.forEach((statement, statementIndex) => {
+    const binds = statement.binds.map((bind) => syqlBindExpr(bind)).join(', ');
     lines.push(
       `        case ${statementIndex}: selected = (${quote(statement.positionalSql)}, [${binds}])`,
     );
@@ -263,10 +256,7 @@ function emitSyqlSwiftRunner(query: AnalyzedQuery): string[] {
   lines.push(
     '        default: preconditionFailure("invalid generated SYQL statement index")',
     '        }',
-    '        return try client.query(selected.0, params: selected.1).compactMap { row in',
-    '            guard case let .object(fields) = row else { return nil }',
-    `            return ${Row}(row: fields)`,
-    '        }',
+    ...emitQueryRows(query, 'selected.0, params: selected.1'),
     '    }',
   );
   return lines;
@@ -289,7 +279,11 @@ function emitRowStruct(query: AnalyzedQuery): string[] {
     const name = snakeToCamel(column.langName);
     const accessor = rowAccessor(column);
     if (column.nullable) {
-      lines.push(`        self.${name} = ${accessor}`);
+      lines.push(
+        `        let ${name} = ${accessor}`,
+        `        if ${name} == nil, let value = row[${quote(column.langName)}], value != .null { return nil }`,
+        `        self.${name} = ${name}`,
+      );
     } else {
       lines.push(`        guard let ${name} = ${accessor} else { return nil }`);
       lines.push(`        self.${name} = ${name}`);
@@ -333,19 +327,13 @@ function emitRunner(query: AnalyzedQuery): string[] {
       })
       .join(', ');
     lines.push(`        let params: [JSONValue] = [${binds}]`);
-    lines.push(
-      `        return try client.query(${sqlRef}, params: params).compactMap { row in`,
-    );
-  } else {
-    lines.push(
-      `        return try client.query(${sqlRef}).compactMap { row in`,
-    );
   }
   lines.push(
-    '            guard case let .object(fields) = row else { return nil }',
+    ...emitQueryRows(
+      query,
+      query.params.length > 0 ? `${sqlRef}, params: params` : sqlRef,
+    ),
   );
-  lines.push(`            return ${Row}(row: fields)`);
-  lines.push('        }');
   lines.push('    }');
   return lines;
 }

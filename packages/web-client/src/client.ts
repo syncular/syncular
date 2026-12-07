@@ -1,3 +1,19 @@
+/**
+ * SyncClient implements the client side of SPEC.md §§3–8.
+ *
+ * Storage is behind `ClientDatabase`, network
+ * behind `SyncTransport`/`SegmentDownloader`/`RealtimeConnector`, multi-tab
+ * ownership behind `LeaderLock`. One combined push+pull request per
+ * `sync()` round (§7.2); local reads go straight to the database.
+ */
+import { holdUnit, planWindow, readWindowState } from './client-window';
+import {
+  PREFLIGHT_KEYRING_CONFLICT,
+  SECURITY_PREFLIGHT_REQUIRED_CODE,
+} from './client-types';
+import { createClientBlobs, refuseExpired } from './client-blobs';
+import { createPreviousVersionLifecycle } from './previous-version-lifecycle';
+import { readSnapshot, outboxCommitExists } from './client-snapshot';
 import { HOST_COALESCE_MS, HOST_DRIVE, ONE_TRANSACTION } from './host-drive';
 import { BLOB_COMMIT_REFS } from './blob';
 import type {
@@ -23,15 +39,6 @@ import {
   type SyncProgress,
   type SyncProgressListener,
 } from './progress';
-/**
- * SyncClient implements the client side of SPEC.md §§3–8.
- *
- * A plain library running on whatever thread it is constructed on
- * Storage is behind `ClientDatabase`, network
- * behind `SyncTransport`/`SegmentDownloader`/`RealtimeConnector`, multi-tab
- * ownership behind `LeaderLock`. One combined push+pull request per
- * `sync()` round (§7.2); local reads go straight to the database.
- */
 import {
   type CommitFrame,
   canonicalScopeJson,
@@ -65,7 +72,6 @@ import {
   type SegmentRefFrame,
   type SubEndFrame,
   type SubStartFrame,
-  unitId,
   type UnitScopes,
   type WakeReason,
   definedObject,
@@ -89,23 +95,14 @@ import {
 } from './apply';
 import {
   type BlobRef,
-  type BlobTransport,
   type CachedBlob,
-  clearPendingUpload,
   computeBlobId,
   deleteUnreferencedCachedBlobs,
-  enforceBlobCacheCap,
   ensureBlobSchema,
-  getCachedBlob,
-  listPendingUploads,
   parseBlobRef,
-  putCachedBlob,
-  recordPendingUpload,
-  schemaHasBlobs,
   serializeBlobRef,
 } from './blob';
 import type { ClientDatabase, SqlRow, SqlValue } from './database';
-import type { DevtoolsRegistrar } from './devtools';
 import {
   CLIENT_DIAGNOSTICS_VERSION,
   ClientDiagnosticsEmitter,
@@ -121,7 +118,7 @@ import {
   type RealtimeState,
 } from './diagnostics';
 import {
-  decryptRowValues,
+  decryptSealedRowValues,
   type EncryptionKeyringConfig,
   installKeys,
   type Keyring,
@@ -150,11 +147,7 @@ import {
   type SyncIntent,
   type SyncStatusSnapshot,
 } from './invalidation';
-import {
-  type LeaderLease,
-  type LeaderLock,
-  singleOwnerLock,
-} from './leader-lock';
+import { type LeaderLease, singleOwnerLock } from './leader-lock';
 import {
   type CompiledLocalDataPurge,
   type CompiledLocalDataPurgeTarget,
@@ -198,7 +191,6 @@ import {
   isStoredOperation,
   listCommitOutcomes,
   persistCommitOutcomeResolution,
-  persistedCommitOutcome,
   pruneCommitOutcomes,
   type RejectionRecord,
   type RetainedCommitRow,
@@ -210,18 +202,10 @@ import {
   scrubPurgedOutcomes,
 } from './outcomes';
 import {
-  clearPreviousVersionMeta,
-  clearPreviousVersionRefusal,
-  dropPreviousVersionContainer,
-  PREVIOUS_VERSION_CONTAINER_NAME,
   type PreviousVersionAudit,
-  type PreviousVersionContext,
-  type PreviousVersionReason,
   type PreviousVersionReadSpec,
-  type PreviousVersionRecord,
   type PreviousVersionSnapshot,
   setLocalSchemaDescriptor,
-  withPreviousVersionContainer,
 } from './previous-version';
 import type {
   ProjectionStore,
@@ -229,11 +213,9 @@ import type {
   ProjectionPending,
   ProjectionPendingEvent,
   ProjectionWriteResult,
-  compileLocalProjections,
 } from './projection';
 import {
   bytesToHex,
-  type ClientSchema,
   type CompiledClientSchema,
   type CompiledClientTable,
   compileClientSchema,
@@ -263,7 +245,6 @@ import {
   bootstrapping,
   bumpLocalRevision,
   covers,
-  coverageCandidates,
   deleteUnit,
   ECHO_DIGEST_KEY,
   getLocalRevision,
@@ -284,19 +265,11 @@ import {
   setMeta,
   type UnitRecord,
   unitOwners,
-  unitStateCorrupt,
 } from './state';
-import type {
-  RealtimeConnector,
-  RealtimeSocket,
-  SegmentDownloader,
-  SyncTransport,
-  TransportContext,
-} from './transport';
+import type { RealtimeSocket, TransportContext } from './transport';
 import {
   deletePendingEviction,
   loadPendingEvictions,
-  loadWindowUnits,
   savePendingEviction,
   type WindowBase,
   windowBaseKey,
@@ -305,25 +278,61 @@ import {
   windowUnitScopes,
 } from './window';
 
-// ---------------------------------------------------------------------------
-// Public shapes
-// ---------------------------------------------------------------------------
-
-export type MutationInput =
-  | {
-      readonly table: string;
-      readonly op: 'upsert' | 'patch';
-      /** Column-keyed full row for upsert, or primary key plus present columns for patch. */
-      readonly values: Readonly<Record<string, unknown>>;
-      readonly baseVersion?: number;
-    }
-  | {
-      readonly table: string;
-      readonly op: 'delete';
-      readonly rowId: string;
-      readonly baseVersion?: number;
-    };
-
+import type {
+  MutationInput,
+  ReplaceCommitOutcomeInput,
+  SchemaFloor,
+  LeaseState,
+  SyncSummary,
+  SyncIdleResult,
+  SyncIdleOptions,
+  CurrentBaseProof,
+  SyncClientConfig,
+  SecurityLifecycle,
+  TransportGate,
+  SecurityActivation,
+  PresencePeer,
+  WindowState,
+  QueryReadSpec,
+  QuerySnapshot,
+  UnitCatchup,
+  CommitDelivery,
+  SnapshotReadRequest,
+  SnapshotRead,
+} from './client-types';
+export type {
+  MutationInput,
+  ReplaceCommitOutcomeInput,
+  SchemaFloor,
+  LeaseState,
+  SyncSummary,
+  SyncIdleResult,
+  SyncIdleOptions,
+  CurrentBaseProof,
+  SyncClientLimits,
+  SyncClientConfig,
+  SecurityLifecycle,
+  TransportGate,
+  SecurityActivation,
+  PresencePeer,
+  WindowState,
+  WindowCoverage,
+  WindowUnitRef,
+  CoverageSnapshot,
+  QueryReadSpec,
+  QueryOwner,
+  QuerySnapshot,
+  SnapshotStatement,
+  UnitCatchup,
+  CommitDelivery,
+  SnapshotReadRequest,
+  SnapshotRead,
+} from './client-types';
+export {
+  PREFLIGHT_KEYRING_CONFLICT,
+  SECURITY_PREFLIGHT_REQUIRED_CODE,
+} from './client-types';
+export { windowComplete } from './client-types';
 export type {
   CommitOperationOutcome,
   CommitOutcome,
@@ -333,411 +342,6 @@ export type {
   RejectionRecord,
   ResolveCommitOutcomeInput,
 } from './outcomes';
-
-/** §7.2.2: without `replacement`, the decision keeps the local intent. */
-export interface ReplaceCommitOutcomeInput {
-  readonly clientCommitId: string;
-  readonly sequence: number;
-  readonly replacement?: readonly MutationInput[] | undefined;
-}
-
-export interface SchemaFloor {
-  readonly requiredSchemaVersion?: number;
-  readonly latestSchemaVersion?: number;
-}
-
-/**
- * §7.3.5: the client's view of its current auth lease — opaque state, the
- * mirror of `schemaFloor`. `leaseId`/`expiresAtMs` come from the last
- * `LEASE` frame; `errorCode` is set (and syncing stops on the lease) when
- * the server rejects a round with a request-level lease code (§7.3.4).
- * The lease is never cryptographically verified by the client (§7.3
- * non-goal 1), and lease errors never purge local data (§7.3.4).
- */
-export interface LeaseState {
-  readonly leaseId?: string;
-  readonly expiresAtMs?: number;
-  /** `sync.auth_lease_required` | `sync.auth_lease_revoked` when stopped. */
-  readonly errorCode?: string;
-}
-
-export interface SyncSummary {
-  /** Commits sent in this round's push half. */
-  readonly pushed: number;
-  /** clientCommitIds drained (`applied` or `cached`, §6.3). */
-  readonly applied: readonly string[];
-  /** clientCommitIds rejected and dropped from the outbox. */
-  readonly rejected: readonly string[];
-  /** clientCommitIds kept for retry (`sync.idempotency_cache_miss`). */
-  readonly retryable: readonly string[];
-  /** New conflict records surfaced this round. */
-  readonly conflicts: readonly ConflictRecord[];
-  /** `COMMIT` frames applied locally. */
-  readonly commitsApplied: number;
-  /** Snapshot rows applied from segments. */
-  readonly segmentRowsApplied: number;
-  /** Ids of the units still catching up after the round (§4.1). */
-  readonly bootstrapping: readonly string[];
-  /** Units reset via `sync.cursor_expired` (§4.6). */
-  readonly resets: readonly string[];
-  /** Units revoked this round (§3.3 purge ran). */
-  readonly revoked: readonly string[];
-  /** Units stopped by a fatal configuration error (§3.3/§5.6 fail-closed:
-   * no local scope-column mapping). */
-  readonly failed: readonly string[];
-  /** Present when the server declared a schema floor — syncing stopped. */
-  readonly schemaFloor?: SchemaFloor;
-  /** §6.1 splitBatch: outbox commits held back from THIS request because
-   * including them would exceed the per-request operation cap. They remain
-   * queued; sync-needed stays raised and `syncUntilIdle` keeps going. */
-  readonly deferredCommits?: number;
-}
-
-/**
- * The result of `syncUntilIdle`. The report aggregates every round that ran;
- * `budgetExhausted` is true when the round budget or the drive deadline ran
- * out with the client not idle. An exhausted run is a partial success, never
- * idle.
- */
-export interface SyncIdleResult extends SyncSummary {
-  readonly budgetExhausted: boolean;
-}
-
-export interface SyncIdleOptions {
-  /** §7.8: a strict positive round count. Default: 20. */
-  readonly maxRounds?: number | undefined;
-  /**
-   * Total budget for one drive, across every round, on the client clock. A
-   * drive past it after a completed round resolves with `budgetExhausted`.
-   * Each round is bounded by it on its own: a round that reaches it rejects
-   * the drive with `sync.idle_timeout` and is aborted. Default: 60,000 ms.
-   * `Infinity` disables the bound.
-   */
-  readonly timeoutMs?: number;
-  /** §8.4: set by the shipped host loops only; see `HOST_DRIVE`. */
-  readonly [HOST_DRIVE]?: true;
-}
-
-export type CurrentBaseProof =
-  | { readonly proven: true; readonly rows: readonly RetainedCommitRow[] }
-  | {
-      readonly proven: false;
-      readonly reason:
-        | 'offline'
-        | 'sync_failed'
-        | 'schema_floor'
-        | 'budget_exhausted'
-        | 'snapshot_failed'
-        | 'missing_coverage'
-        | 'revoked'
-        | 'outcome_unavailable';
-    };
-
-export interface SyncClientLimits {
-  readonly limitCommits?: number;
-  readonly limitSnapshotRows?: number;
-  readonly maxSnapshotPages?: number;
-  /**
-   * §4.2 accept bitmask; defaults to inline + external rows (0b0011)
-   * plus SQLite images and signed URLs when supported. Both image chunks
-   * and rows blocks commit before yielding to local reads (§7.8).
-   */
-  readonly accept?: number;
-  /**
-   * Maximum retained durable commit outcomes. Old applied/cached or resolved
-   * entries are pruned first; unresolved conflicts/rejections are never
-   * deleted to satisfy this cap. Defaults to 1,000.
-   */
-  readonly outcomeRetentionMaxEntries?: number;
-  /** §7.1: maximum whole commits in one push request. Default: unbounded. */
-  readonly maxPushCommitsPerRequest?: number;
-  /**
-   * §7.1: maximum operations across the push commits in one request. Default
-   * 500. A first commit that alone exceeds it is a typed
-   * `client.push_request_too_large` capacity error and stays queued.
-   */
-  readonly maxPushOperationsPerRequest?: number;
-  /**
-   * §7.1: maximum bytes of the complete encoded SSP2 request (8-byte
-   * envelope, request header, push commits, pull header, unit and progress
-   * frames,
-   * framing, and any §5.11 ciphertext). Default: unbounded. A request whose
-   * fixed frames alone exceed it, or whose first commit alone does not fit,
-   * raises `client.push_request_too_large` and stays queued.
-   */
-  readonly maxPushRequestBytes?: number;
-  /**
-   * §5.9.7 B1 blob-cache size cap (bytes). When the sum of cached body sizes
-   * exceeds it, unreferenced bodies without pending work are evicted oldest
-   * first after each cache write. Referenced bodies stay cached even past the
-   * cap. Absent: retain until storage pressure.
-   */
-  readonly blobCacheMaxBytes?: number;
-}
-
-export interface SyncClientConfig {
-  /** Explicit development console registry; absent means no registration. */
-  readonly devtools?: DevtoolsRegistrar;
-  /** SPEC §8.8 transport gate at construction; default `open`. */
-  readonly transportGate?: Exclude<TransportGate, object>;
-  /** Keep rejected/conflicting local intent visible until explicit resolution. */
-  readonly retainFailedCommits?: boolean;
-  readonly database: ClientDatabase;
-  readonly schema: ClientSchema;
-  readonly transport: SyncTransport;
-  readonly segments?: SegmentDownloader;
-  /** Blob upload/download (§5.9). Required to use `uploadBlob`/`fetchBlob`. */
-  readonly blobs?: BlobTransport;
-  readonly realtime?: RealtimeConnector;
-  /**
-   * SPEC §8.8: how sync rounds treat the realtime binding. `optional`
-   * (default) rides a connected socket and otherwise uses `POST /sync`.
-   * `required` refuses a round with `RealtimeUnavailableError` while the
-   * socket is not connected and never falls back to HTTP. `off` never uses
-   * realtime; an explicit `connectRealtime` fails with `sync.invalid_request`.
-   * `required` without a `realtime` connector is refused at construction.
-   */
-  readonly realtimePolicy?: RealtimePolicy;
-  /**
-   * SPEC §8.5: the server's heartbeat interval in ms, default 30,000. The
-   * socket's first `heartbeat` event arms a watchdog; once armed, twice the
-   * interval without an inbound frame loses the socket with
-   * `transport.timeout` (`causeKind` `heartbeat`).
-   */
-  readonly realtimeHeartbeatMs?: number;
-  /** Timer seam for the heartbeat watchdog and the `syncUntilIdle` round
-   * bound; defaults to `setTimeout`. */
-  readonly schedule?: (callback: () => void, delayMs: number) => () => void;
-  /** Stable per-device id (§1.5); defaults to a persisted random UUID. */
-  readonly clientId?: string;
-  readonly leaderLock?: LeaderLock;
-  readonly lockName?: string;
-  readonly limits?: SyncClientLimits;
-  readonly now?: () => number;
-  /** §8: hello `requiresSync` or a wake-up — run a pull soon. */
-  readonly onSyncNeeded?: (reason: 'startup' | 'hello' | WakeReason) => void;
-  /** Exact core-owned scheduling intent. Hosts consume this to run an
-   * event-driven retry deadline without polling or inferring sync state. */
-  readonly onSyncIntent?: (intent: SyncIntent) => void;
-  readonly onConflict?: (conflict: ConflictRecord) => void;
-  /**
-   * §7.4.5: the schema-bump `upgrading` state changed. `true` when a reset
-   * (wipe + re-bootstrap) began, `false` when the first post-reset
-   * bootstrap round reached idle — the app's cue to re-run live queries.
-   */
-  readonly onUpgrading?: (upgrading: boolean) => void;
-  /**
-   * §8.6 presence: a scope-mate's presence on a key this client holds
-   * changed (join/update/leave). Fired after the local presence map is
-   * updated — the app's cue to re-render who's-online. `error` is set when
-   * the server refused this client's own publish on `scopeKey` (§8.6.2);
-   * the map is unchanged then.
-   */
-  readonly onPresence?: (scopeKey: string, error?: PresenceErrorCode) => void;
-  /**
-   * §5.11 client-side encryption: the keyring (`keys`, `keyIdColumns`) for
-   * columns the generated schema marks `encrypted`. The constructor validates and
-   * installs it; `addEncryptionKeys` extends it later. Absent ⇒ a schema with
-   * encrypted columns fails loud on the first encode or apply.
-   */
-  readonly encryption?: EncryptionKeyringConfig;
-  /**
-   * Open the local replica in the fail-closed security preflight state.
-   *
-   * Preflight opens/migrates the database but suppresses every protected read,
-   * mutation, subscription, transport, realtime, presence, and blob operation.
-   * Only lifecycle/status inspection and `purgeLocalData` remain available.
-   * Install the post-authentication keyring and release the gate with
-   * `activateSecurity`. This is mutually exclusive with `encryption`: secure
-   * hosts must not materialize key bytes before their preflight has passed.
-   */
-  readonly securityPreflight?: boolean;
-  readonly authorityReads?: AuthorityReadPolicy;
-  readonly createProjections?: typeof compileLocalProjections;
-  /** §7.2.3/§8.8: `defineOutboxControl()` enables `replacePendingCommit`
-   * and the `through` transport gate. */
-  readonly outboxControl?: OutboxControl;
-  /**
-   * RFC 0005 previous-version context, from `definePreviousVersionContext()`
-   * in `@syncular/client/previous-version`. When absent, a schema bump
-   * captures nothing apart from the schema-descriptor write and the
-   * unconditional orphan sweep. It is not a security control.
-   *
-   * When set, the §7.4.3 reset captures a bounded typed copy of the pre-reset
-   * rows and `previousVersionSnapshot()` can read it until coverage completes,
-   * the lease ends, a scope is revoked, the TTL passes, the data is purged, or
-   * the host discards it. Any other value fails construction with
-   * `client.previous_version_unconfigured`.
-   */
-  readonly previousVersionContext?: PreviousVersionContext;
-}
-
-/** The fail-closed local-replica security lifecycle shared by every host. */
-export type SecurityLifecycle = 'preflight' | 'active';
-/** SPEC §8.8: `pull` syncs down and sends no commit; `through` also pushes
- * the outbox up to and including one pending commit. */
-export type TransportGate =
-  'closed' | 'pull' | 'open' | { readonly through: string };
-
-/** Stable client-local error while protected operations are preflight-gated. */
-/** Shared by the direct client and the native bridge. */
-export const PREFLIGHT_KEYRING_CONFLICT =
-  'securityPreflight and encryption are mutually exclusive';
-export const SECURITY_PREFLIGHT_REQUIRED_CODE =
-  'client.security_preflight_required';
-
-/** Key material installed atomically when a direct client becomes active. */
-export interface SecurityActivation {
-  readonly encryption?: EncryptionKeyringConfig;
-}
-
-/** §8.6 a peer's ephemeral presence document on a scope key. */
-export interface PresencePeer {
-  readonly actorId: string;
-  readonly clientId: string;
-  readonly doc: Record<string, unknown>;
-}
-
-/**
- * The live state of a window base (§4.8) — the completeness oracle (I3),
- * as plain serializable data so it crosses the worker/follower boundary
- * unchanged. `units` are the scope values currently windowed-in; a query
- * touching only these is answerable in full locally. Use
- * {@link windowComplete} for the per-value verdict a live query renders
- * "this data may be partial" from.
- */
-export interface WindowState {
-  /** Windowed-in units for this base, ordered by value. */
-  readonly units: readonly string[];
-  /**
-   * Windowed-in values whose unit is not complete (§4.8): bootstrapping
-   * (cursor `-1` or a resume token), revoked or failed. Between `setWindow`
-   * and the bootstrap landing, the local replica for a pending value may be
-   * empty or partial; it MUST NOT be rendered as complete.
-   */
-  readonly pending: readonly string[];
-  /**
-   * The pending values whose unit the server revoked (`sync.scope_revoked`,
-   * §3.3): a refusal, not a running bootstrap.
-   */
-  readonly revoked: readonly string[];
-}
-
-/** One generated/raw query's required window units for a table (SPEC §7.5). */
-export interface WindowCoverage {
-  readonly table: string;
-  readonly base: WindowBase;
-  readonly units: readonly string[];
-}
-
-export interface WindowUnitRef {
-  readonly baseKey: string;
-  readonly unit: string;
-}
-
-export interface CoverageSnapshot {
-  readonly complete: boolean;
-  readonly pending: readonly WindowUnitRef[];
-  readonly missing: readonly WindowUnitRef[];
-  /** The pending units whose unit is revoked (`sync.scope_revoked`, §3.3). */
-  readonly revoked: readonly WindowUnitRef[];
-}
-
-export interface QueryReadSpec {
-  readonly sql: string;
-  readonly params?: readonly SqlValue[];
-  readonly coverage?: readonly WindowCoverage[];
-  /**
-   * SPEC §7.5: the owning query. A failed owned read is reported in
-   * `diagnosticsSnapshot().queryFailures` until the owner reads successfully.
-   * The id is application-owned and must never contain PHI.
-   */
-  readonly owner?: QueryOwner;
-}
-
-export interface QueryOwner {
-  readonly id: string;
-  readonly tables: readonly string[];
-}
-
-export interface QuerySnapshot<Row = SqlRow> {
-  readonly revision: LocalRevision;
-  readonly rows: readonly Row[];
-  readonly coverage: CoverageSnapshot;
-}
-
-/** §7.5: one read-only statement in an atomic snapshot read. */
-export interface SnapshotStatement {
-  readonly sql: string;
-  readonly params?: readonly SqlValue[];
-}
-
-/**
- * §7.5: the catch-up state of one unit as persisted in the snapshot, never
- * the mutable owner cache. `unknown` means the client does not currently hold
- * the unit (never registered, released, or removed).
- */
-export type UnitCatchup =
-  | { readonly state: 'unknown'; readonly id: string }
-  | {
-      readonly state: 'known';
-      readonly id: string;
-      readonly status: 'active' | 'revoked' | 'failed';
-      readonly live: boolean;
-      /** The unit's cursor while it catches up, the replica cursor while live. */
-      readonly cursor: number;
-      readonly hasResumeToken: boolean;
-      /** True only for an `active` unit that is live or post-bootstrap. */
-      readonly bootstrapComplete: boolean;
-      /** True only for an `active` unit with cursor `-1` or a resume token. */
-      readonly knownPendingPages: boolean;
-      readonly reasonCode?: string;
-    };
-
-/**
- * §7.5: delivery status for one client commit id. `pending` while the id still
- * has an outbox entry (outbox precedence), otherwise the journal outcome with
- * its `retainedRows`, otherwise an explicit `unknown` (never held, or pruned
- * by retention).
- */
-export type CommitDelivery =
-  | { readonly status: 'pending'; readonly clientCommitId: string }
-  | {
-      readonly status: 'known';
-      readonly clientCommitId: string;
-      readonly outcome: CommitOutcome;
-    }
-  | { readonly status: 'unknown'; readonly clientCommitId: string };
-
-/** §7.5: one atomic read request over a single SQLite read transaction. */
-export interface SnapshotReadRequest {
-  readonly statements: readonly SnapshotStatement[];
-  readonly coverage?: readonly WindowCoverage[];
-  /** Unit ids whose catch-up state the read reports. */
-  readonly units?: readonly string[];
-  readonly commitIds?: readonly string[];
-  /** §7.5 owner: a failed owned read is reported in `queryFailures`. */
-  readonly owner?: QueryOwner;
-}
-
-/** §7.5: one atomic read result: one revision, every statement's rows, the
- * requested coverage, catch-up states, and deliveries. */
-export interface SnapshotRead<Row = SqlRow> {
-  readonly revision: LocalRevision;
-  readonly queries: readonly (readonly Row[])[];
-  readonly coverage: CoverageSnapshot;
-  readonly units: readonly UnitCatchup[];
-  readonly deliveries: readonly CommitDelivery[];
-}
-
-/**
- * True iff `unit` is windowed-in AND its bootstrap completed (§4.8 I3):
- * registered and not pending. A unit with zero server rows still becomes
- * complete once its bootstrap round finishes — emptiness ≠ pendency.
- */
-export function windowComplete(state: WindowState, unit: string): boolean {
-  return state.units.includes(unit) && !state.pending.includes(unit);
-}
 
 // ---------------------------------------------------------------------------
 // Internals
@@ -986,7 +590,7 @@ export class SyncClient {
   /** §5.11 client-side encryption config; undefined ⇒ E2EE off. */
   #encryption: Keyring | undefined;
   /** RFC 0005 previous-version context; undefined ⇒ feature off. */
-  readonly #previousVersion: PreviousVersionContext | undefined;
+  readonly #previousVersion: ReturnType<typeof createPreviousVersionLifecycle>;
   #securityLifecycle: SecurityLifecycle;
   #securityEpoch = 0;
   /** TRANSPORT_GATES index; 3 is `through` #throughId at outbox seq #through. */
@@ -1070,7 +674,7 @@ export class SyncClient {
    * completes; a newer failure replaces it.
    */
   #roundFailureCode: string | undefined;
-  readonly #hasBlobs: boolean;
+  readonly #blobs: ReturnType<typeof createClientBlobs>;
   /** §8.6 presence: scopeKey → (peerKey `actorId clientId` → peer). */
   readonly #presence = new Map<string, Map<string, PresencePeer>>();
   /** SPEC §7.5: exact core-originated observer transaction batches. */
@@ -1194,32 +798,32 @@ export class SyncClient {
       );
     }
     this.#outcomeRetentionMaxEntries = outcomeRetentionMaxEntries;
-    // RFC 0005: the container needs a sibling database file. A host without
-    // that capability (native bridges today) has no storage for it, so the
-    // feature resolves as not configured rather than pretending to capture.
-    const context = config.previousVersionContext;
-    if (
-      context !== undefined &&
-      typeof context.capturePreviousVersion !== 'function'
-    )
-      throw new ClientSyncError(
-        'client.previous_version_unconfigured',
-        'previousVersionContext needs definePreviousVersionContext() from @syncular/client/previous-version',
-      );
-    this.#previousVersion =
-      this.#db.openSibling === undefined ? undefined : context;
-    this.#hasBlobs = schemaHasBlobs(this.#schema);
+    this.#previousVersion = createPreviousVersionLifecycle(
+      this.#db,
+      this.#schema,
+      this.#now,
+      config.previousVersionContext,
+      () => this.#applyBatch((batch) => batch.status()),
+    );
+    this.#blobs = createClientBlobs(
+      this.#db,
+      this.#schema,
+      config,
+      this.#now,
+      () => this.#transportContext,
+    );
   }
 
   // -- lifecycle ------------------------------------------------------------
 
   /** Acquire leadership, create local tables, resolve the clientId. */
   async start(): Promise<void> {
+    const db = this.#db;
+    const schema = this.#schema;
+    const config = this.#config;
     if (this.#started) return;
-    const lock = this.#config.leaderLock ?? singleOwnerLock();
-    this.#lease = await lock.acquire(
-      this.#config.lockName ?? 'syncular-leader',
-    );
+    const lock = config.leaderLock ?? singleOwnerLock();
+    this.#lease = await lock.acquire(config.lockName ?? 'syncular-leader');
     // §7.4.2: the entire synchronous storage phase below (marker guard,
     // identity and bookkeeping writes, schema reset/replay, container
     // reconciliation, subscription pruning) runs as one deferred transaction
@@ -1237,16 +841,15 @@ export class SyncClient {
         // is not a table, or a duplicated marker row is unreadable state.
         let marker: number | undefined;
         try {
-          const meta = this.#db.query(
+          const meta = db.query(
             "SELECT type FROM sqlite_master WHERE name = '_syncular_meta'",
           )[0];
           if (meta !== undefined) {
             const rows =
               meta.type === 'table'
-                ? this.#db.query(
-                    'SELECT value FROM _syncular_meta WHERE key = ?',
-                    [LOCAL_SCHEMA_VERSION_KEY],
-                  )
+                ? db.query('SELECT value FROM _syncular_meta WHERE key = ?', [
+                    LOCAL_SCHEMA_VERSION_KEY,
+                  ])
                 : undefined;
             const value = rows?.[0]?.value;
             const version = Number(value);
@@ -1259,7 +862,7 @@ export class SyncClient {
               rows.length > 1 ||
               (value === undefined
                 ? // A descriptor without its paired marker.
-                  this.#db.query(
+                  db.query(
                     "SELECT 1 FROM _syncular_meta WHERE key = 'localSchemaDescriptor' LIMIT 1",
                   ).length > 0
                 : typeof value !== 'string' ||
@@ -1281,53 +884,52 @@ export class SyncClient {
             'persisted local schema marker is unreadable or invalid',
           );
         }
-        if (marker !== undefined && marker > this.#schema.version) {
+        if (marker !== undefined && marker > schema.version) {
           throw new ClientSyncError(
             'client.schema_downgrade',
             'persisted local schema is newer than the requested schema',
             false,
             {
               persistedVersion: marker,
-              requestedVersion: this.#schema.version,
+              requestedVersion: schema.version,
             },
           );
         }
         // New app indexes may reference columns that only exist after the
         // reset.
-        ensureLocalBookkeepingSchema(this.#db);
-        if (this.#hasBlobs) ensureBlobSchema(this.#db);
-        pruneCommitOutcomes(this.#db, this.#outcomeRetentionMaxEntries);
+        ensureLocalBookkeepingSchema(db);
+        if (this.#blobs.hasBlobs) ensureBlobSchema(db);
+        pruneCommitOutcomes(db, this.#outcomeRetentionMaxEntries);
         const activeFailures = activeFailureRecords(
-          listCommitOutcomes(this.#db, { activeOnly: true }),
+          listCommitOutcomes(db, { activeOnly: true }),
         );
         this.#conflicts = activeFailures.conflicts;
         this.#rejections = activeFailures.rejections;
-        const persisted = getMeta(this.#db, 'clientId');
+        const persisted = getMeta(db, 'clientId');
         if (
           persisted !== undefined &&
-          this.#config.clientId !== undefined &&
-          persisted !== this.#config.clientId
+          config.clientId !== undefined &&
+          persisted !== config.clientId
         ) {
           throw new ClientSyncError(
             'client.identity_mismatch',
-            `database clientId ${JSON.stringify(persisted)} differs from ${JSON.stringify(this.#config.clientId)}`,
+            `database clientId ${JSON.stringify(persisted)} differs from ${JSON.stringify(config.clientId)}`,
           );
         }
-        this.#clientId =
-          persisted ?? this.#config.clientId ?? crypto.randomUUID();
+        this.#clientId = persisted ?? config.clientId ?? crypto.randomUUID();
         if (persisted === undefined) {
-          setMeta(this.#db, 'clientId', this.#clientId);
+          setMeta(db, 'clientId', this.#clientId);
         }
         // §5.11: a replica left in preflight opens in preflight whatever the
         // configuration says, and a configured keyring waits for activation.
         if (this.#securityLifecycle === 'preflight')
-          setMeta(this.#db, SECURITY_PREFLIGHT_KEY, '1');
-        else if (getMeta(this.#db, SECURITY_PREFLIGHT_KEY) === '1') {
+          setMeta(db, SECURITY_PREFLIGHT_KEY, '1');
+        else if (getMeta(db, SECURITY_PREFLIGHT_KEY) === '1') {
           this.#securityLifecycle = 'preflight';
           this.#encryption = undefined;
         }
         // §7.3.5: restore the persisted lease so leaseState survives restart.
-        const leaseJson = getMeta(this.#db, 'leaseState');
+        const leaseJson = getMeta(db, 'leaseState');
         if (leaseJson !== undefined) {
           this.#leaseState = JSON.parse(leaseJson) as LeaseState;
         }
@@ -1336,7 +938,7 @@ export class SyncClient {
         // reset before the first sync round. A fresh install (no marker) is
         // treated as already at the generated version.
         this.#detectAndResetSchema(marker);
-        if (marker === this.#schema.version) {
+        if (marker === schema.version) {
           this.#replayOutbox(undefined, true, false);
         }
         // RFC 0005 D9: a container with missing/stale metadata, or past its
@@ -1344,20 +946,20 @@ export class SyncClient {
         // above already ran against this transaction's validated marker. The
         // orphan/stale sweep is unconditional; the TTL is aware-binary hygiene
         // only.
-        this.#reconcilePreviousVersionAtBoot();
+        this.#previousVersion.reconcileAtBoot();
         // A registration remains app intent only while its table exists in the
         // running schema. Removed-table registrations would poison every pull.
-        pruneUnknownUnits(this.#db, this.#schema);
+        pruneUnknownUnits(db, schema);
         // §7.3.4: a purge before 0.105.13 left the units over its rows at
         // their cursors. The rows are gone, so once, every unit that covers a
         // recorded target's table catches up from -1, unless a selector on a
         // scope column names none of the unit's effective values.
-        if (getMeta(this.#db, `${PURGE_REPAIR_KEY}:refill`) === undefined) {
+        if (getMeta(db, `${PURGE_REPAIR_KEY}:refill`) === undefined) {
           const targets = new Map<
             string,
             { table: string; selectors: Map<string, string[]> }
           >();
-          for (const row of this.#db.query(
+          for (const row of db.query(
             `SELECT m.key||' '||t.key AS target,json_extract(t.value,'$.table')AS tbl,s.key AS col,v.value FROM ${META_TABLE} m,json_each(m.value) t,json_each(t.value,'$.selectors') s,json_each(s.value) v WHERE m.key LIKE 'localPurge:%' AND json_valid(m.value) AND json_type(m.value)='array' AND json_type(t.value)='object'`,
           )) {
             const target = targets.get(String(row.target)) ?? {
@@ -1371,12 +973,12 @@ export class SyncClient {
             ]);
             targets.set(String(row.target), target);
           }
-          for (const unit of loadUnits(this.#db))
+          for (const unit of loadUnits(db))
             if (
               unit.status === 'active' &&
               (unit.cursor !== -1 || unit.bootstrapState !== undefined) &&
               [...targets.values()].some(({ table: name, selectors }) => {
-                const table = this.#schema.tables.get(name);
+                const table = schema.tables.get(name);
                 if (table === undefined || !covers(table, unit.scopes))
                   return false;
                 const effective = pairScopes(unit.scopes, name, unit.echo);
@@ -1398,8 +1000,8 @@ export class SyncClient {
                 );
               })
             )
-              saveUnit(this.#db, { ...unit, ...UNIT_RESTART });
-          setMeta(this.#db, `${PURGE_REPAIR_KEY}:refill`, '1');
+              saveUnit(db, { ...unit, ...UNIT_RESTART });
+          setMeta(db, `${PURGE_REPAIR_KEY}:refill`, '1');
         }
       });
       // §5.11: a purge before 0.105.5 left its words in the full-text index;
@@ -1407,13 +1009,13 @@ export class SyncClient {
       // read. The record follows the erasure, so an interrupted repair runs
       // again at the next open.
       if (
-        this.#db.query(
+        db.query(
           `SELECT 1 FROM ${META_TABLE} WHERE key LIKE 'localPurge:%' LIMIT 1`,
         ).length > 0
       )
         this.#erasePurgedPages(PURGE_REPAIR_KEY);
-      else if (getMeta(this.#db, `${PURGE_REPAIR_KEY}:erased`) === undefined)
-        setMeta(this.#db, `${PURGE_REPAIR_KEY}:erased`, '1');
+      else if (getMeta(db, `${PURGE_REPAIR_KEY}:erased`) === undefined)
+        setMeta(db, `${PURGE_REPAIR_KEY}:erased`, '1');
     } catch (error) {
       await this.#lease.release();
       this.#lease = undefined;
@@ -1435,7 +1037,7 @@ export class SyncClient {
       this.#emitSyncNeeded('startup');
     }
     // Console introspection is a no-op outside a dev page.
-    this.#devtoolsUnregister = this.#config.devtools?.({
+    this.#devtoolsUnregister = config.devtools?.({
       kind: 'client',
       ref: this,
       clientId: () => this.#clientId,
@@ -1489,40 +1091,41 @@ export class SyncClient {
    * The bump is idempotent by the marker (rewritten last).
    */
   #runSchemaReset(): void {
+    const db = this.#db;
+    const schema = this.#schema;
     const previousVersion = Number(
-      getMeta(this.#db, LOCAL_SCHEMA_VERSION_KEY) ?? this.#schema.version,
+      getMeta(db, LOCAL_SCHEMA_VERSION_KEY) ?? schema.version,
     );
     // D5 step 1: the container file is swept FIRST, then captured into its own
     // transaction, then the reset transaction runs with the marker LAST. A
     // crash before the reset commit leaves the OLD marker, so the next boot
     // re-runs the reset and the sweep removes the container: idempotent by the
     // existing marker, with no cross-file transaction.
-    this.#sweepPreviousVersionContainer();
-    this.#capturePreviousVersion(previousVersion);
+    this.#previousVersion.sweep();
+    this.#previousVersion.capture(previousVersion);
     let changed: string[] = [];
     this.#applyBatch((batch) => {
-      this.#db.transaction(() => {
+      db.transaction(() => {
         // §4.8: the reset is a transition of every persisted unit.
-        for (const unit of loadUnits(this.#db)) this.#unitWindow(unit);
-        const context = this.#previousVersion;
+        for (const unit of loadUnits(db)) this.#unitWindow(unit);
+        const context = this.#previousVersion.context;
         if (context !== undefined) {
           context.writePreviousVersionAudit(
-            this.#db,
+            db,
             context.buildPreviousVersionAudit(
-              this.#schema,
-              listOutbox(this.#db),
+              schema,
+              listOutbox(db),
               previousVersion,
-              this.#schema.version,
+              schema.version,
               this.#now(),
             ),
           );
         }
-        changed = resetLocalReplica(this.#db, this.#schema, true);
+        changed = resetLocalReplica(db, schema, true);
         this.#replayOutbox();
         this.#stampSchema(true);
       });
-      this.#upgrading =
-        changed.length < this.#schema.tables.size ? 'kept' : true;
+      this.#upgrading = changed.length < schema.tables.size ? 'kept' : true;
       batch.status();
       // Every table the reset dropped changed (I1 eviction-shaped).
       for (const table of changed) batch.table(table);
@@ -1534,99 +1137,30 @@ export class SyncClient {
     this.#setSchemaFloor(undefined);
   }
 
-  /**
-   * RFC 0005 D5 steps 2-5: capture the previous-version context into its own
-   * database file, in its own transaction, before the wipe. A refused capture
-   * stores nothing and records its reason for the read surface.
-   */
-  #capturePreviousVersion(previousVersion: number): void {
-    const context = this.#previousVersion;
-    if (context === undefined) return;
-    const descriptor = context.loadLocalSchemaDescriptor(this.#db);
-    if (descriptor === undefined || descriptor.version !== previousVersion) {
-      context.writePreviousVersionRefusal(this.#db, 'no-previous-descriptor', {
-        tables: 0,
-        rows: 0,
-        bytes: 0,
-      });
-      return;
-    }
-    const handle = this.#db.openSibling?.(PREVIOUS_VERSION_CONTAINER_NAME);
-    if (handle === undefined) return;
-    let captured = false;
-    try {
-      const outcome = context.capturePreviousVersion(
-        this.#db,
-        handle.database,
-        descriptor,
-        this.#schema,
-        context.capture,
-        this.#now(),
-      );
-      if (outcome.ok) {
-        captured = true;
-        clearPreviousVersionRefusal(this.#db);
-      } else {
-        context.writePreviousVersionRefusal(
-          this.#db,
-          outcome.reason,
-          outcome.measurement,
-        );
-      }
-    } finally {
-      handle.close();
-      // A refused capture must leave no container file at all.
-      if (!captured) handle.removeFile();
-    }
-  }
-
-  /** D5 step 1: unconditional orphan sweep on the container file. */
-  #sweepPreviousVersionContainer(): void {
-    if (this.#dropPreviousVersionContainerFile()) {
-      clearPreviousVersionRefusal(this.#db);
-    }
-  }
-
-  /**
-   * Drop the container file when present and report whether it was. Shared by
-   * the orphan sweep and the discard path; the file is gone either way.
-   */
-  #dropPreviousVersionContainerFile(): boolean {
-    return (
-      withPreviousVersionContainer(
-        this.#db,
-        (container) => {
-          dropPreviousVersionContainer(container);
-          return true;
-        },
-        true,
-      ) === true
-    );
-  }
-
   /** §2.1 reset after the server reports a different log continuity. */
   #runLogEpochReset(logEpoch: string): string[] {
-    if (getMeta(this.#db, LOG_EPOCH_META_KEY) === undefined) {
-      setMeta(this.#db, LOG_EPOCH_META_KEY, logEpoch);
+    const db = this.#db;
+    if (getMeta(db, LOG_EPOCH_META_KEY) === undefined) {
+      setMeta(db, LOG_EPOCH_META_KEY, logEpoch);
       this.#emitSyncNeeded('startup');
       return [];
     }
-    const units = loadUnits(this.#db);
+    const units = loadUnits(db);
     this.#setUpgrading(true);
     // RFC 0005 D5: the log-epoch reset is not a schema bump. It performs the
     // orphan sweep but captures no new shadow.
-    this.#sweepPreviousVersionContainer();
+    this.#previousVersion.sweep();
     const priorRejections = [...this.#rejections];
     this.#applyBatch(
       (batch) => {
-        this.#db.transaction(() => {
-          resetLocalReplica(this.#db, this.#schema);
-          setMeta(this.#db, LOG_EPOCH_META_KEY, logEpoch);
+        db.transaction(() => {
+          resetLocalReplica(db, this.#schema);
+          setMeta(db, LOG_EPOCH_META_KEY, logEpoch);
           // §7.1/§7.4.4: recover codec-invalid persisted values in this reset
           // transaction before they replay, so the reset boundary never fails on
           // a commit an earlier version accepted.
           this.#dropUnencodableOutbox();
-          for (const commit of listOutbox(this.#db)) {
+          for (const commit of listOutbox(db)) {
             this.#applyOperationsLocally(commit.operations, batch);
           }
         });
@@ -1988,75 +1522,9 @@ export class SyncClient {
   #readSnapshot(request: SnapshotReadRequest): SnapshotRead {
     this.#requireActive();
     const owner = request.owner;
-    const catchupOf = (id: string): UnitCatchup => {
-      const unit = getUnit(this.#db, id);
-      if (unit === undefined) return { state: 'unknown', id };
-      const cursor = unit.cursor ?? replicaCursor(this.#db);
-      if (!Number.isSafeInteger(cursor)) throw unitStateCorrupt();
-      const active = unit.status === 'active';
-      const pending = bootstrapping(unit);
-      return definedObject({
-        state: 'known',
-        id,
-        status: unit.status,
-        live: unit.cursor === undefined,
-        cursor,
-        hasResumeToken: unit.bootstrapState !== undefined,
-        bootstrapComplete: active && !pending,
-        knownPendingPages: active && pending,
-        reasonCode: unit.reasonCode,
-      });
-    };
-    const deliveryOf = (id: string): CommitDelivery => {
-      if (this.#outboxCommitExists(id))
-        return { status: 'pending', clientCommitId: id };
-      const outcome = persistedCommitOutcome(this.#db, id);
-      return outcome === undefined
-        ? { status: 'unknown', clientCommitId: id }
-        : { status: 'known', clientCommitId: id, outcome };
-    };
     let read: SnapshotRead;
     try {
-      read = this.#db.transaction(() => {
-        const revision = getLocalRevision(this.#db);
-        const queries = request.statements.map((statement) =>
-          stripSyncColumns(
-            this.#db.queryReadOnly(statement.sql, statement.params),
-          ),
-        );
-        const pending: WindowUnitRef[] = [];
-        const missing: WindowUnitRef[] = [];
-        const revoked: WindowUnitRef[] = [];
-        const add = (list: WindowUnitRef[], ref: WindowUnitRef) =>
-          list.some(
-            (held) => held.baseKey === ref.baseKey && held.unit === ref.unit,
-          ) || list.push(ref);
-        for (const { table, base, units: values } of request.coverage ?? []) {
-          const scoped = this.#table(table);
-          // Read per entry: a request without coverage reads no units.
-          const units = loadUnits(this.#db);
-          for (const unit of values) {
-            const found = coverageCandidates(units, scoped, base, unit);
-            if (found === true) continue;
-            const ref = { baseKey: windowBaseKey(base), unit };
-            add(found.length ? pending : missing, ref);
-            if (found.some((held) => held.status === 'revoked'))
-              add(revoked, ref);
-          }
-        }
-        return {
-          revision,
-          queries,
-          coverage: {
-            complete: pending.length === 0 && missing.length === 0,
-            pending,
-            missing,
-            revoked,
-          },
-          units: (request.units ?? []).map(catchupOf),
-          deliveries: (request.commitIds ?? []).map(deliveryOf),
-        };
-      });
+      read = readSnapshot(this.#db, request, (name) => this.#table(name));
     } catch (error) {
       const failure = classifySqliteFailure(error);
       if (owner !== undefined) {
@@ -2113,72 +1581,13 @@ export class SyncClient {
     spec: PreviousVersionReadSpec,
   ): PreviousVersionSnapshot {
     this.#requireActive();
-    const currentVersion = this.#schema.version;
-    const context = this.#previousVersion;
-    if (context === undefined) {
-      return this.#previousVersionUnavailable(currentVersion, 'not-configured');
-    }
-    const record = this.#readPreviousVersionRecord();
-    // Coverage completion is a live predicate: the container is normally
-    // dropped by the sync path first, so a read can be the first observer.
-    const nowMs = this.#now();
-    const ended = this.#previousVersionLeaseInactive(nowMs)
-      ? 'lease-inactive'
-      : loadUnits(this.#db).some((unit) => unit.status === 'revoked')
-        ? 'scope-revoked'
-        : this.#previousVersionCoverageComplete()
-          ? 'coverage-complete'
-          : record === undefined
-            ? undefined
-            : record.currentVersion !== currentVersion
-              ? 'no-previous-descriptor'
-              : this.#previousVersionExpired(record, nowMs)
-                ? 'expired'
-                : undefined;
-    if (ended !== undefined) {
-      this.#discardPreviousVersion();
-      return this.#previousVersionUnavailable(currentVersion, ended);
-    }
-    if (record === undefined)
-      return this.#previousVersionUnavailable(
-        currentVersion,
-        context.storedPreviousVersionRefusal(this.#db)?.reason ??
-          'no-previous-descriptor',
-      );
-    const table = record.tables.find((entry) => entry.name === spec.table);
-    if (table === undefined) {
-      throw invalidRequest(
-        `unknown previous table ${JSON.stringify(spec.table)}`,
-      );
-    }
-    const read = withPreviousVersionContainer(this.#db, (container) =>
-      context.readPreviousVersionRows(
-        container,
-        table,
-        spec.rowIds?.map(String) ?? [],
-        spec.limit,
-      ),
-    );
-    if (read === undefined) {
-      return this.#previousVersionUnavailable(
-        currentVersion,
-        'no-previous-descriptor',
-      );
-    }
-    return {
-      state: 'previousVersion',
-      available: true,
-      previousVersion: record.previousVersion,
-      currentVersion,
-      rows: read.rows,
-      truncated: read.truncated,
-    };
+    return this.#previousVersion.snapshot(spec, this.#leaseState);
   }
 
   /** RFC 0005 D6: the pre-reset compatibility audit, advisory only. */
   previousVersionAudit(): PreviousVersionAudit | undefined {
     this.#requireActive();
-    return this.#previousVersion?.storedPreviousVersionAudit(this.#db);
+    return this.#previousVersion.context?.storedPreviousVersionAudit(this.#db);
   }
 
   /**
@@ -2192,117 +1601,8 @@ export class SyncClient {
    */
   previousVersionDiscard(): { present: boolean; discarded: boolean } {
     this.#requireStarted();
-    const present = this.#dropPreviousVersion();
+    const present = this.#previousVersion.drop();
     return { present, discarded: present };
-  }
-
-  #previousVersionUnavailable(
-    currentVersion: number,
-    reason: PreviousVersionReason,
-  ): PreviousVersionSnapshot {
-    return {
-      state: 'previousVersion',
-      available: false,
-      currentVersion,
-      reason,
-      rows: [],
-      truncated: false,
-    };
-  }
-
-  #previousVersionExists(): boolean {
-    return this.#db.siblingExists?.(PREVIOUS_VERSION_CONTAINER_NAME) === true;
-  }
-
-  /** Read the container's own metadata; opens the file for that window only. */
-  #readPreviousVersionRecord(): PreviousVersionRecord | undefined {
-    const context = this.#previousVersion;
-    return context
-      ? withPreviousVersionContainer(
-          this.#db,
-          context.readPreviousVersionContainer,
-        )
-      : undefined;
-  }
-
-  #previousVersionLeaseInactive(nowMs: number): boolean {
-    const lease = this.#leaseState;
-    return (
-      lease?.errorCode !== undefined ||
-      (lease?.expiresAtMs ?? Infinity) <= nowMs
-    );
-  }
-
-  /**
-   * RFC 0005 D7: the §7.4.5 replacement-coverage predicate: no active unit
-   * is bootstrapping. Window units are units, so their pendency is included.
-   * An empty active set is not completion.
-   */
-  #previousVersionCoverageComplete(): boolean {
-    const active = loadUnits(this.#db).filter(
-      (unit) => unit.status === 'active',
-    );
-    return active.length > 0 && !active.some(bootstrapping);
-  }
-
-  /**
-   * Remove the container file and both metadata records. Returns whether
-   * anything was present. No status notification — callers that change client
-   * state wrap it with {@link #discardPreviousVersion}.
-   */
-  #dropPreviousVersion(): boolean {
-    const dropped = this.#dropPreviousVersionContainerFile();
-    return (
-      this.#db.transaction(() => clearPreviousVersionMeta(this.#db)) || dropped
-    );
-  }
-
-  #discardPreviousVersion(): boolean {
-    const present = this.#dropPreviousVersion();
-    if (present) this.#applyBatch((batch) => batch.status());
-    return present;
-  }
-
-  /** RFC 0005 D7: lifetime triggers evaluated after a sync round. */
-  #previousVersionLifetimeCheck(): void {
-    if (this.#previousVersion === undefined) return;
-    const nowMs = this.#now();
-    if (this.#previousVersionLeaseInactive(nowMs)) {
-      this.#discardPreviousVersion();
-      return;
-    }
-    const record = this.#readPreviousVersionRecord();
-    if (
-      record !== undefined &&
-      (loadUnits(this.#db).some((unit) => unit.status === 'revoked') ||
-        this.#previousVersionExpired(record, nowMs) ||
-        this.#previousVersionCoverageComplete())
-    )
-      this.#discardPreviousVersion();
-  }
-
-  /** RFC 0005 D7: the container outlived `previousVersionContext.maxAgeMs`. */
-  #previousVersionExpired(
-    record: PreviousVersionRecord,
-    nowMs = this.#now(),
-  ): boolean {
-    return nowMs - record.createdAtMs > (this.#previousVersion?.maxAgeMs ?? 0);
-  }
-
-  /**
-   * RFC 0005 D9 boot hygiene: an orphan/stale container is discarded before any
-   * read. The TTL runs only for an aware binary; it makes no claim about an
-   * unaware same-schema rollback, which executes none of this code.
-   */
-  #reconcilePreviousVersionAtBoot(): void {
-    if (!this.#previousVersionExists()) return;
-    const record = this.#readPreviousVersionRecord();
-    if (
-      record === undefined ||
-      record.currentVersion !== this.#schema.version ||
-      this.#previousVersionExpired(record)
-    )
-      this.#dropPreviousVersion();
   }
 
   // -- live-query invalidation ----------------------------------------------
@@ -2469,7 +1769,7 @@ export class SyncClient {
       const sums = this.#db.query(
         `SELECT (SELECT COALESCE(SUM(LENGTH(operations)),0) FROM ${OUTBOX_TABLE})AS outbox,COUNT(*)AS entries,COALESCE(SUM(LENGTH(results)+ COALESCE(LENGTH(operations),0)),0)AS bytes FROM ${OUTCOMES_TABLE}`,
       )[0];
-      const blobBytes = this.#hasBlobs
+      const blobBytes = this.#blobs.hasBlobs
         ? size(
             this.#db.query(
               'SELECT COALESCE(SUM(byte_length),0)AS bytes FROM _syncular_blobs',
@@ -2530,7 +1830,7 @@ export class SyncClient {
 
   #statusSnapshot(outboxCount?: number): SyncStatusSnapshot {
     // RFC 0005 A2: previous-version presence, without creating the file.
-    const record = this.#readPreviousVersionRecord();
+    const record = this.#previousVersion.readRecord();
     return {
       currentSchemaVersion: this.#schema.version,
       outbox: outboxCount ?? countOutbox(this.#db),
@@ -2541,7 +1841,7 @@ export class SyncClient {
       syncNeeded: this.#needsPull,
       previousVersionContext:
         record === undefined
-          ? { present: this.#previousVersionExists() }
+          ? { present: this.#previousVersion.exists() }
           : { present: true, createdAtMs: record.createdAtMs },
       securityLifecycle: this.#securityLifecycle,
     };
@@ -2679,22 +1979,7 @@ export class SyncClient {
     options?: { readonly mediaType?: string; readonly name?: string },
   ): Promise<BlobRef> {
     const owned = bytes.slice();
-    return this.#runProtectedAsync(async () => {
-      this.#blobTransport();
-      const blobId = await computeBlobId(owned);
-      const nowMs = this.#now();
-      this.#db.transaction(() => {
-        putCachedBlob(this.#db, blobId, owned, nowMs, options?.mediaType);
-        recordPendingUpload(this.#db, blobId, nowMs, options?.mediaType);
-      });
-      this.#enforceBlobCacheCap();
-      return definedObject({
-        blobId,
-        byteLength: owned.length,
-        mediaType: options?.mediaType,
-        name: options?.name,
-      });
-    });
+    return this.#runProtectedAsync(() => this.#blobs.stage(owned, options));
   }
 
   /** Serialize a BlobRef to the canonical string a `blob_ref` column holds. */
@@ -2709,71 +1994,9 @@ export class SyncClient {
    * Accepts a raw `blob_ref` column string or a bare `blobId`.
    */
   fetchBlob(blobIdOrRef: string): Promise<CachedBlob> {
-    return this.#runProtectedAsync(async () => {
-      // A BlobRef declares the size that caps the download (§5.9.5); a bare
-      // blobId declares none.
-      const ref = blobIdOrRef.startsWith('sha256:')
-        ? undefined
-        : parseBlobRef(blobIdOrRef);
-      const blobId = ref?.blobId ?? blobIdOrRef;
-      const cached = getCachedBlob(this.#db, blobId);
-      if (cached !== undefined) return cached;
-      const transport = this.#blobTransport();
-      // §5.9.5: the authorized endpoint serves bytes inline OR (always-issue,
-      // presign configured) a signed url the client fetches directly. On a url
-      // arm the client MUST NOT attach host auth and MUST NOT fall through:
-      // failure => re-request, the caller's next fetchBlob mints a fresh url.
-      this.#requireTransport();
-      const response = await transport.download(
-        blobId,
-        ref?.byteLength,
-        this.#transportContext,
-      );
-      let bytes: Uint8Array;
-      if (response.kind === 'url') {
-        if (transport.fetchUrl === undefined) {
-          throw invalidRequest('blob transport has no URL fetcher');
-        }
-        // §5.9.5: re-requesting the URL recovers.
-        this.#refuseExpired(
-          response.urlExpiresAtMs,
-          'blob url expired before fetch',
-        );
-        bytes = await transport.fetchUrl(response.url, ref?.byteLength);
-      } else {
-        bytes = response.bytes;
-      }
-      // §5.9.5 inherits §5.1: the declared size caps the body and the content
-      // address must match. On the url path either failure invalidates the
-      // fetch (no fall-through); the next fetchBlob re-requests the endpoint.
-      if (bytes.byteLength > (ref?.byteLength ?? bytes.byteLength)) {
-        throw invalidRequest('blob exceeds its byteLength');
-      }
-      if ((await computeBlobId(bytes)) !== blobId) {
-        throw invalidRequest('blob content address mismatch');
-      }
-      putCachedBlob(this.#db, blobId, bytes, this.#now());
-      this.#db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      this.#enforceBlobCacheCap();
-      const stored = getCachedBlob(this.#db, blobId);
-      if (stored === undefined) {
-        throw invalidRequest('blob cache write failed');
-      }
-      return stored;
-    });
-  }
-
-  #blobTransport(): NonNullable<SyncClientConfig['blobs']> {
-    const transport = this.#config.blobs;
-    if (!transport) throw invalidRequest('blob transport required');
-    return transport;
-  }
-
-  /** §5.9.7 B1: trim the blob cache to the configured cap (no-op if unset). */
-  #enforceBlobCacheCap(): void {
-    const cap = this.#config.limits?.blobCacheMaxBytes;
-    if (cap === undefined) return;
-    enforceBlobCacheCap(this.#db, this.#schema, cap);
+    return this.#runProtectedAsync(() =>
+      this.#blobs.fetch(blobIdOrRef, () => this.#requireTransport()),
+    );
   }
 
   /**
@@ -2796,137 +2019,12 @@ export class SyncClient {
     });
   }
 
-  /** Returns the ids of the commits a refused upload dropped (§5.9.7). */
-  async #flushBlobUploads(
-    signal: AbortSignal | undefined,
-    prefix?: number,
-  ): Promise<ReadonlySet<string>> {
-    const refused = new Set<string>();
-    const transport = this.#config.blobs;
-    if (transport === undefined || !this.#hasBlobs) return refused;
-    // §8.8: a `through` round uploads only the blobs its prefix references.
-    const only =
-      prefix !== undefined &&
-      this.#config.outboxControl!.blobs(this.#db, prefix);
-    for (const pending of listPendingUploads(this.#db)) {
-      if (only && !only.has(pending.blobId)) continue;
-      const cached = getCachedBlob(this.#db, pending.blobId);
-      if (
-        cached === undefined ||
-        !(cached.bytes instanceof Uint8Array) ||
-        !Number.isSafeInteger(cached.byteLength) ||
-        cached.byteLength !== cached.bytes.byteLength ||
-        (await computeBlobId(cached.bytes)) !== pending.blobId
-      ) {
-        throw localStateCorrupt(
-          'Pending blob upload body is missing or corrupt',
-        );
-      }
-      try {
-        await this.#uploadOne(
-          transport,
-          pending.blobId,
-          cached.bytes,
-          pending.mediaType,
-          signal,
-        );
-      } catch (error) {
-        // §5.9.7: a non-retryable server refusal is this body's final
-        // outcome. Retryable refusals and transport failures fail the round.
-        // A failure without a server code (`sync.transport_failed`: no
-        // response, or a response without a JSON error body) is not one.
-        if (
-          !(error instanceof Error) ||
-          !('code' in error) ||
-          typeof error.code !== 'string' ||
-          error.code === 'sync.transport_failed' ||
-          !('retryable' in error) ||
-          error.retryable !== false
-        )
-          throw error;
-        const referencing = new Set(
-          this.#db
-            .query(
-              `SELECT commit_id FROM ${BLOB_COMMIT_REFS} WHERE blob_id=?`,
-              [pending.blobId],
-            )
-            .map((row) => row.commit_id),
-        );
-        // §8.8: only a commit the gate lets this round push takes the
-        // refusal. A held commit keeps the body queued and meets the
-        // refusal when a round pushes it.
-        let held = false;
-        for (const commit of listOutbox(this.#db)) {
-          if (!referencing.has(commit.clientCommitId)) continue;
-          if (prefix !== undefined && commit.seq > prefix) held = true;
-          else {
-            this.#dropIncompatibleCommit(commit, error.message, error.code);
-            refused.add(commit.clientCommitId);
-          }
-        }
-        if (!held) clearPendingUpload(this.#db, pending.blobId);
-        continue;
-      }
-      clearPendingUpload(this.#db, pending.blobId);
-    }
-    return refused;
-  }
-
-  /**
-   * §5.9.3: upload one blob, preferring the presigned direct-to-storage grant
-   * when the transport supports it, else streaming through the direct endpoint
-   * (capability, not fallback). A `url` grant PUTs direct with no host auth; on
-   * a grant PUT failure the client streams through the direct endpoint — a
-   * *different, host-authenticated capability*, not a fall-through of the
-   * grant's authority (the direct endpoint was always the other path, B4).
-   */
-  async #uploadOne(
-    transport: BlobTransport,
-    blobId: string,
-    bytes: Uint8Array,
-    mediaType: string | undefined,
-    signal: AbortSignal | undefined,
-  ): Promise<void> {
-    if (
-      transport.uploadGrant !== undefined &&
-      transport.uploadToUrl !== undefined
-    ) {
-      const grant = await transport.uploadGrant(
-        blobId,
-        bytes.length,
-        mediaType,
-        signal,
-        this.#transportContext,
-      );
-      if (grant.kind === 'present') return; // idempotent §5.9.3 — no PUT needed
-      if (grant.kind === 'url') {
-        if (
-          grant.urlExpiresAtMs === undefined ||
-          grant.urlExpiresAtMs > this.#now()
-        ) {
-          try {
-            await transport.uploadToUrl(
-              blobId,
-              grant.url,
-              bytes,
-              mediaType,
-              signal,
-            );
-            return;
-          } catch {
-            // Grant PUT failed — stream through the direct endpoint below.
-          }
-        }
-      }
-      // grant.kind === 'none' (no presign store) or a failed/expired grant:
-      // stream through the direct host-authenticated endpoint.
-    }
-    await transport.upload(
-      blobId,
-      bytes,
-      mediaType,
+  #flushBlobUploads(signal: AbortSignal | undefined, prefix?: number) {
+    return this.#blobs.flush(
+      (commit, message, code) =>
+        this.#dropIncompatibleCommit(commit, message, code),
       signal,
-      this.#transportContext,
+      prefix,
     );
   }
 
@@ -3486,36 +2584,15 @@ export class SyncClient {
     scopes: UnitScopes,
     explicit: boolean,
   ): { id: string; changed: boolean } {
-    const entries = Object.entries(scopes ?? {});
-    if (
-      entries.length === 0 ||
-      entries.some(([, value]) => typeof value !== 'string' || value === '*') ||
-      ![...this.#schema.tables.values()].some((table) => covers(table, scopes))
-    )
-      throw new ClientSyncError(
-        'sync.invalid_subscription',
-        'a unit needs values and a covered table',
-      );
-    const id = unitId(scopes);
-    const existing = getUnit(this.#db, id);
-    if (existing !== undefined && existing.status !== 'revoked') {
-      if (explicit && !existing.explicit)
-        saveUnit(this.#db, { ...existing, explicit });
-      return { id, changed: false };
-    }
-    deletePendingEviction(this.#db, id);
-    const unit: UnitRecord = {
-      id,
-      scopes: Object.fromEntries(entries),
-      explicit: explicit || existing?.explicit === true,
-      status: 'active',
-      cursor: -1,
-      seeded: [],
-    };
-    saveUnit(this.#db, unit);
+    const { unit, changed } = holdUnit(
+      this.#db,
+      this.#schema,
+      scopes,
+      explicit,
+    );
     // A window registration emits once its window row exists (setWindow).
-    if (explicit) this.#unitWindow(unit);
-    return { id, changed: true };
+    if (explicit && changed) this.#unitWindow(unit);
+    return { id: unit.id, changed };
   }
 
   /**
@@ -3573,18 +2650,12 @@ export class SyncClient {
     let changed = false;
     const baseKey = windowBaseKey(base);
     const wanted = new Set(units);
-    const live = loadWindowUnits(this.#db, baseKey);
-    // §7.8: a widen registers its values like `subscribeMany`, in one
-    // transaction, and never waits for a running round.
-    // §3.3: a held value whose unit is revoked re-arms once per open client.
-    const added = [...wanted].filter((value) => {
-      const entry = live.find((held) => held.value === value);
-      return (
-        entry === undefined ||
-        (!this.#windowArmed.has(entry.unitId) &&
-          getUnit(this.#db, entry.unitId)?.status === 'revoked')
-      );
-    });
+    const { added, leaving } = planWindow(
+      this.#db,
+      baseKey,
+      wanted,
+      this.#windowArmed,
+    );
     if (added.length > 0) {
       this.#applyBatch((batch) => {
         for (const value of added) {
@@ -3606,7 +2677,6 @@ export class SyncClient {
     this.#windowTargets.set(baseKey, wanted);
     // A shrink yields between eviction chunks, so it runs on the chain; a
     // later change of the base supersedes a release that has not run.
-    const leaving = live.filter((entry) => !wanted.has(entry.value));
     if (leaving.length > 0)
       await this.#serialize(async () => {
         for (const { value, unitId: id } of leaving) {
@@ -3631,16 +2701,7 @@ export class SyncClient {
    */
   windowState(base: WindowBase): WindowState {
     this.#requireActive();
-    const live = loadWindowUnits(this.#db, windowBaseKey(base));
-    const pending: string[] = [];
-    const revoked: string[] = [];
-    for (const { value, unitId: id } of live) {
-      const unit = getUnit(this.#db, id);
-      if (unit?.status === 'revoked') revoked.push(value);
-      if (unit === undefined || unit.status !== 'active' || bootstrapping(unit))
-        pending.push(value);
-    }
-    return { units: live.map((entry) => entry.value), pending, revoked };
+    return readWindowState(this.#db, base);
   }
 
   /**
@@ -3656,24 +2717,21 @@ export class SyncClient {
     value: string,
     id: string,
   ): Promise<void> {
+    const db = this.#db;
     let remaining = false;
     this.#applyBatch((batch) => {
-      this.#db.exec(`DELETE FROM ${WINDOWS_TABLE} WHERE base=? AND unit=?`, [
+      db.exec(`DELETE FROM ${WINDOWS_TABLE} WHERE base=? AND unit=?`, [
         baseKey,
         value,
       ]);
       this.#windowArmed.delete(id);
       batch.window(baseKey, value);
       batch.status();
-      const unit = getUnit(this.#db, id);
-      if (
-        unit === undefined ||
-        unit.explicit ||
-        windowRefs(this.#db, id).length > 0
-      )
+      const unit = getUnit(db, id);
+      if (unit === undefined || unit.explicit || windowRefs(db, id).length > 0)
         return;
-      const units = loadUnits(this.#db);
-      deleteUnit(this.#db, id);
+      const units = loadUnits(db);
+      deleteUnit(db, id);
       this.#needsPull = true;
       for (const table of this.#schema.tables.values()) {
         const effective = covers(table, unit.scopes)
@@ -3681,7 +2739,7 @@ export class SyncClient {
           : undefined;
         if (unit.echo === undefined || effective === undefined) continue;
         const result = evictScopedRows(
-          this.#db,
+          db,
           table,
           effective,
           unitOwners(units, table, id),
@@ -3689,7 +2747,7 @@ export class SyncClient {
         );
         remaining ||= result.remaining;
         if (result.deferred)
-          savePendingEviction(this.#db, {
+          savePendingEviction(db, {
             unitId: id,
             table: table.name,
             effective,
@@ -3708,16 +2766,17 @@ export class SyncClient {
    * chunks. A unit that re-entered the window has no pending entry left.
    */
   async #drainPendingEvictions(): Promise<void> {
-    for (const entry of loadPendingEvictions(this.#db)) {
+    const db = this.#db;
+    for (const entry of loadPendingEvictions(db)) {
       const table = this.#schema.tables.get(entry.table);
       if (table === undefined) {
-        deletePendingEviction(this.#db, entry.unitId, entry.table);
+        deletePendingEviction(db, entry.unitId, entry.table);
         continue;
       }
       let remaining: boolean;
       do {
         if (
-          !loadPendingEvictions(this.#db).some(
+          !loadPendingEvictions(db).some(
             (item) =>
               item.unitId === entry.unitId && item.table === entry.table,
           )
@@ -3728,15 +2787,15 @@ export class SyncClient {
         remaining = false;
         this.#applyBatch((batch) => {
           const result = evictScopedRows(
-            this.#db,
+            db,
             table,
             entry.effective,
-            unitOwners(loadUnits(this.#db), table, entry.unitId),
+            unitOwners(loadUnits(db), table, entry.unitId),
             pinned,
           );
           remaining = result.remaining;
           if (!result.deferred)
-            deletePendingEviction(this.#db, entry.unitId, entry.table);
+            deletePendingEviction(db, entry.unitId, entry.table);
           batch.scopeMap(table, entry.effective);
         });
         if (remaining) await yieldToHost();
@@ -4145,10 +3204,11 @@ export class SyncClient {
    * reused id with different selectors fails closed.
    */
   purgeLocalData(input: LocalDataPurgeInput): LocalDataPurgeResult {
+    const db = this.#db;
     this.#requireStarted();
     const purge = compileLocalDataPurge(this.#schema, input);
     const metaKey = localDataPurgeMetaKey(purge.purgeId);
-    const appliedPlan = getMeta(this.#db, metaKey);
+    const appliedPlan = getMeta(db, metaKey);
     if (appliedPlan !== undefined) {
       if (appliedPlan !== purge.canonicalPlan) {
         throw invalidRequest(
@@ -4156,14 +3216,14 @@ export class SyncClient {
         );
       }
       // A retry after an unfinished rewrite finishes it.
-      this.#requirePreviousVersionGone();
+      this.#previousVersion.requireGone();
       this.#erasePurgedPages(metaKey);
       return { alreadyApplied: true, purgedRows: 0, droppedCommits: 0 };
     }
     // RFC 0005 D7: the container file cannot be a purge target (its name is not
     // in the running schema), so purge drops it as a fixed step, before any
     // mirror row is touched and unconditionally.
-    this.#dropPreviousVersion();
+    this.#previousVersion.drop();
 
     const priorRejections = [...this.#rejections];
     const priorConflicts = [...this.#conflicts];
@@ -4172,7 +3232,7 @@ export class SyncClient {
       result = this.#applyBatch((batch) => {
         let purgedRows = 0;
         for (const name of purge.projections) {
-          purgedRows += this.#schema.projections!.invalidate(this.#db, name);
+          purgedRows += this.#schema.projections!.invalidate(db, name);
           batch.table(name);
         }
         let droppedCommits = 0;
@@ -4186,7 +3246,7 @@ export class SyncClient {
               ...(targetsByTable.get(target.table.name) ?? []),
               target,
             ]);
-          restoreFailedBases(this.#db, this.#schema);
+          restoreFailedBases(db, this.#schema);
           this.#dropRetainedRows(batch, (table, values) =>
             (targetsByTable.get(table) ?? []).some((target) =>
               target.selectors.every((selector) =>
@@ -4205,10 +3265,10 @@ export class SyncClient {
           const doomed: OutboxCommit[] = [];
           let rowIds = this.#localPurgeRowIds(purge);
           for (;;) {
-            const caught = listOutbox(this.#db)
+            const caught = listOutbox(db)
               .filter((commit) => {
                 const images = listOutboxBeforeImages(
-                  this.#db,
+                  db,
                   commit.clientCommitId,
                 );
                 return commit.operations.some((operation, opIndex) => {
@@ -4253,7 +3313,7 @@ export class SyncClient {
 
           // §7.3.4: a unit whose cursor claims a purged row catches up from
           // -1, the §3.3 rule for rows a purge removed (§4.5 C1).
-          for (const unit of loadUnits(this.#db)) {
+          for (const unit of loadUnits(db)) {
             if (
               unit.status !== 'active' ||
               (unit.cursor === -1 && unit.bootstrapState === undefined) ||
@@ -4265,7 +3325,7 @@ export class SyncClient {
                 const scope = localScopePredicate(table, effective, []);
                 return (
                   scope !== undefined &&
-                  this.#db.query(
+                  db.query(
                     `SELECT 1 FROM ${quoteIdent(table.name)} WHERE ${selectors.map(({ column }) => `${quoteIdent(column)} IN(SELECT value FROM json_each(?))`).join(' AND ')} AND ${scope.sql} LIMIT 1`,
                     [
                       ...selectors.map(({ values }) => JSON.stringify(values)),
@@ -4276,7 +3336,7 @@ export class SyncClient {
               })
             )
               continue;
-            saveUnit(this.#db, { ...unit, ...UNIT_RESTART });
+            saveUnit(db, { ...unit, ...UNIT_RESTART });
             this.#unitWindow(unit);
             batch.status();
           }
@@ -4289,14 +3349,14 @@ export class SyncClient {
             batch.table(tableName);
             for (let offset = 0; offset < values.length; offset += 400) {
               const chunk = values.slice(offset, offset + 400);
-              this.#db.exec(
+              db.exec(
                 `DELETE FROM ${quoteIdent(tableName)} WHERE ${quoteIdent(table.primaryKey)} IN(${chunk.map(() => '?').join(', ')})`,
                 chunk,
               );
             }
           }
           if (
-            scrubPurgedOutcomes(this.#db, (table, rowId, values) =>
+            scrubPurgedOutcomes(db, (table, rowId, values) =>
               (targetsByTable.get(table) ?? []).some(
                 (target) =>
                   rowIds.get(table)?.has(rowId) === true ||
@@ -4325,7 +3385,7 @@ export class SyncClient {
           this.#deleteUnreferencedBlobs();
           droppedCommits = doomed.length;
         }
-        setMeta(this.#db, metaKey, purge.canonicalPlan);
+        setMeta(db, metaKey, purge.canonicalPlan);
         return {
           alreadyApplied: false,
           purgedRows,
@@ -4339,22 +3399,9 @@ export class SyncClient {
       this.#conflicts = priorConflicts;
       throw error;
     }
-    this.#requirePreviousVersionGone();
+    this.#previousVersion.requireGone();
     this.#erasePurgedPages(metaKey);
     return result;
-  }
-
-  /** §5.11: the previous-version container is a copy of earlier rows; its
-   * removal is best-effort elsewhere, so a container that survived the purge
-   * fails it before the erasure is recorded. */
-  #requirePreviousVersionGone(): void {
-    this.#dropPreviousVersionContainerFile();
-    if (this.#db.siblingExists?.(PREVIOUS_VERSION_CONTAINER_NAME) === true)
-      throw new ClientSyncError(
-        'client.storage_failure',
-        'the previous-version container survived the purge',
-        true,
-      );
   }
 
   /**
@@ -4367,27 +3414,28 @@ export class SyncClient {
    * so only a finished rewrite lets a retry skip it.
    */
   #erasePurgedPages(metaKey: string): void {
+    const db = this.#db;
     const erased = `${metaKey}:erased`;
-    if (getMeta(this.#db, erased) !== undefined) return;
-    this.#db.exec('PRAGMA secure_delete = ON');
+    if (getMeta(db, erased) !== undefined) return;
+    db.exec('PRAGMA secure_delete = ON');
     try {
-      for (const { name } of this.#db.query(
+      for (const { name } of db.query(
         "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts5%'",
       ))
-        this.#db.exec(
+        db.exec(
           `INSERT INTO ${quoteIdent(String(name))}(${quoteIdent(String(name))}) VALUES('optimize')`,
         );
-      this.#db.exec('VACUUM');
-      if (this.#db.query('PRAGMA wal_checkpoint(TRUNCATE)')[0]?.busy)
+      db.exec('VACUUM');
+      if (db.query('PRAGMA wal_checkpoint(TRUNCATE)')[0]?.busy)
         throw new ClientSyncError(
           'client.storage_busy',
           'WAL checkpoint is busy',
           true,
         );
     } finally {
-      this.#db.exec('PRAGMA secure_delete = OFF');
+      db.exec('PRAGMA secure_delete = OFF');
     }
-    setMeta(this.#db, erased, '1');
+    setMeta(db, erased, '1');
   }
 
   /**
@@ -4403,10 +3451,11 @@ export class SyncClient {
   rebootstrapLocalData(
     input: LocalDataRebootstrapInput,
   ): LocalDataRebootstrapResult {
+    const db = this.#db;
     this.#requireActive();
     const rebootstrapId = compileLocalDataRebootstrap(input);
     const metaKey = localDataRebootstrapMetaKey(rebootstrapId);
-    const persistedReceipt = getMeta(this.#db, metaKey);
+    const persistedReceipt = getMeta(db, metaKey);
     if (persistedReceipt !== undefined) {
       const receipt = decodeLocalDataRebootstrapReceipt(persistedReceipt);
       return {
@@ -4419,8 +3468,8 @@ export class SyncClient {
       throw invalidRequest('rebootstrap requires the current schema');
     }
 
-    const pending = listOutbox(this.#db);
-    const resetSubscriptions = loadUnits(this.#db).length;
+    const pending = listOutbox(db);
+    const resetSubscriptions = loadUnits(db).length;
     const priorUpgrading = this.#upgrading;
     const priorNeedsPull = this.#needsPull;
     try {
@@ -4428,13 +3477,13 @@ export class SyncClient {
         this.#upgrading = true;
         this.#needsPull = true;
         batch.status();
-        for (const table of resetLocalReplica(this.#db, this.#schema))
+        for (const table of resetLocalReplica(db, this.#schema))
           batch.table(table);
         for (const commit of pending) {
           this.#applyOperationsLocally(commit.operations, batch);
         }
         setMeta(
-          this.#db,
+          db,
           metaKey,
           encodeLocalDataRebootstrapReceipt({
             retainedCommits: pending.length,
@@ -4516,7 +3565,7 @@ export class SyncClient {
       batch.status();
     });
     // RFC 0005 D7: a lease stop state ends the previous-version context.
-    if (next.errorCode !== undefined) this.#discardPreviousVersion();
+    if (next.errorCode !== undefined) this.#previousVersion.discard();
   }
 
   /**
@@ -4804,27 +3853,25 @@ export class SyncClient {
    * revision per table.
    */
   async #revealSealed(): Promise<void> {
+    const db = this.#db;
     if (this.#encryption === undefined) return;
     for (const table of this.#schema.tables.values()) {
       if (!table.hasEncryptedColumns) continue;
       const encrypted = table.columns.filter((column) => column.encrypted);
-      const open = (envelopes: unknown) => {
-        const stored: Record<string, number[]> = JSON.parse(String(envelopes));
-        return decryptRowValues(
-          this.#encryption,
-          table,
-          table.columns.map((column) =>
-            stored[column.name] ? new Uint8Array(stored[column.name]!) : null,
-          ),
-        ).catch((error: { code?: string }) => {
-          if (error.code !== 'client.encryption_key_missing') throw error;
-        });
-      };
+      const tableSql = quoteIdent(table.name);
+      const pkSql = quoteIdent(table.primaryKey);
+      const sealed = `${SEALED_KEY_COLUMN} IS NOT NULL`;
+      const open = (envelopes: string) =>
+        decryptSealedRowValues(this.#encryption, table, envelopes).catch(
+          (error: { code?: string }) => {
+            if (error.code !== 'client.encryption_key_missing') throw error;
+          },
+        );
       const revealed: SqlValue[][] = [];
-      for (const row of this.#db.query(
-        `SELECT ${quoteIdent(table.primaryKey)} AS id,${quoteIdent(SYNC_VERSION_COLUMN)} AS v,${quoteIdent(SEALED_COLUMN)} AS e FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(SEALED_KEY_COLUMN)} IS NOT NULL`,
+      for (const row of db.query(
+        `SELECT ${pkSql} AS id,${SYNC_VERSION_COLUMN} AS v,${SEALED_COLUMN} AS e FROM ${tableSql} WHERE ${sealed}`,
       )) {
-        const values = await open(row.e);
+        const values = await open(String(row.e));
         if (values)
           revealed.push([
             ...table.columns.flatMap((column, i) =>
@@ -4836,7 +3883,7 @@ export class SyncClient {
       }
       // A retained base sealed under a key now held opens the same way.
       const bases: SqlValue[][] = [];
-      for (const row of this.#db.query(
+      for (const row of db.query(
         `SELECT rowid AS r,base,sealed FROM ${RETAINED_ROWS} WHERE tbl=? AND sealed IS NOT NULL`,
         [table.name],
       )) {
@@ -4860,12 +3907,12 @@ export class SyncClient {
         this.#applyBatch((batch) => {
           // A delivery since the read replaced the sealed state.
           for (const params of revealed)
-            this.#db.exec(
-              `UPDATE ${quoteIdent(table.name)} SET ${encrypted.map((column) => `${quoteIdent(column.name)}=?,`).join('')}${quoteIdent(SEALED_KEY_COLUMN)}=NULL,${quoteIdent(SEALED_COLUMN)}=NULL WHERE ${quoteIdent(table.primaryKey)}=? AND ${quoteIdent(SYNC_VERSION_COLUMN)}=? AND ${quoteIdent(SEALED_KEY_COLUMN)} IS NOT NULL`,
+            db.exec(
+              `UPDATE ${tableSql} SET ${encrypted.map((column) => `${quoteIdent(column.name)}=?,`).join('')}${SEALED_KEY_COLUMN}=NULL,${SEALED_COLUMN}=NULL WHERE ${pkSql}=? AND ${SYNC_VERSION_COLUMN}=? AND ${sealed}`,
               params,
             );
           for (const params of bases)
-            this.#db.exec(
+            db.exec(
               `UPDATE ${RETAINED_ROWS} SET base=?,sealed=NULL WHERE rowid=? AND sealed=?`,
               params,
             );
@@ -5009,6 +4056,7 @@ export class SyncClient {
   }
 
   async #runSync(signal: AbortSignal | undefined): Promise<SyncSummary> {
+    const db = this.#db;
     this.#requireTransport();
     this.#roundRetryDelayMs = undefined;
     this.#progress.emit({
@@ -5036,7 +4084,7 @@ export class SyncClient {
     try {
       await this.#drainPendingEvictions();
       await this.#revealSealed();
-      const logEpoch = getMeta(this.#db, LOG_EPOCH_META_KEY);
+      const logEpoch = getMeta(db, LOG_EPOCH_META_KEY);
       // §7.4.4: encode the outbox with the CURRENT codec; a commit that
       // cannot express itself under the new schema (a dropped column/table)
       // is removed from the push and surfaced as a rejection, never wedging
@@ -5049,7 +4097,7 @@ export class SyncClient {
         clientId: this.#clientId,
         schemaVersion: this.#schema.version,
         logEpoch: logEpoch,
-        outboxId: getMeta(this.#db, 'outboxId'),
+        outboxId: getMeta(db, 'outboxId'),
       });
       // The registration fields are set after encoding (below).
       const pull: PullHeaderFrame = {
@@ -5073,7 +4121,7 @@ export class SyncClient {
             outbox: [],
             frameBytes: [],
             // §2.1: the outbox waits for the next, epoch-bound request.
-            deferred: pushes ? countOutbox(this.#db) : 0,
+            deferred: pushes ? countOutbox(db) : 0,
           }
         : await this.#encodeOutboxForPush(header, pull, byteCap);
       // §5.9.7 B4: upload pending blobs BEFORE pushing rows that reference
@@ -5081,7 +4129,7 @@ export class SyncClient {
       if (
         logEpoch !== undefined &&
         pushes &&
-        this.#hasBlobs &&
+        this.#blobs.hasBlobs &&
         this.#config.blobs !== undefined
       ) {
         const refused = await this.#flushBlobUploads(signal, prefix);
@@ -5097,18 +4145,18 @@ export class SyncClient {
       // encryption await must not make the final request exceed the byte
       // budget, and the reset epoch must be the one the response apply checks.
       const resetEpoch = this.#localResetEpoch;
-      const registered = loadUnits(this.#db).filter(
+      const registered = loadUnits(db).filter(
         (unit) => unit.status === 'active',
       );
-      pull.cursor = replicaCursor(this.#db);
+      pull.cursor = replicaCursor(db);
       pull.registrationDigest = registrationDigest(
         registered.map((unit) => unit.scopes),
       );
-      pull.echoDigest = hexToBytes(getMeta(this.#db, ECHO_DIGEST_KEY) ?? '');
+      pull.echoDigest = hexToBytes(getMeta(db, ECHO_DIGEST_KEY) ?? '');
       // §4.1: the list travels when it changed since the server stored it,
       // after `unregistered` and after a reset (both clear the stored digest).
       const travels =
-        getMeta(this.#db, REGISTERED_DIGEST_KEY) !==
+        getMeta(db, REGISTERED_DIGEST_KEY) !==
         bytesToHex(pull.registrationDigest);
       // §1.5: a kept round-failure code rides every request until a round
       // completes, immediately after REQ_HEADER.
@@ -5182,7 +4230,7 @@ export class SyncClient {
       const requestBytes = encodeRequestFrames(frames);
       // §7.1 send attempts: committed before any byte of the request leaves.
       if (outbox[0])
-        this.#db.exec(
+        db.exec(
           `UPDATE ${OUTBOX_TABLE} SET attempted=1 WHERE seq IN(${outbox.map((commit) => commit.seq)})`,
         );
       const message = decodeResponse(
@@ -5910,6 +4958,7 @@ export class SyncClient {
     resetEpoch: number = this.#localResetEpoch,
     signal?: AbortSignal,
   ): Promise<SyncSummary> {
+    const db = this.#db;
     const summary = emptySummary(sentCommits.length);
     const commitsById = new Map(
       sentCommits.map((commit) => [commit.clientCommitId, commit]),
@@ -5957,7 +5006,7 @@ export class SyncClient {
         schemaFloor,
       };
     }
-    const currentLogEpoch = getMeta(this.#db, LOG_EPOCH_META_KEY);
+    const currentLogEpoch = getMeta(db, LOG_EPOCH_META_KEY);
     if (header.resetRequired) {
       if (mode !== 'pull' || message.frames.length !== 1) {
         throw invalidHostResponse(
@@ -5972,7 +5021,7 @@ export class SyncClient {
     }
     // §2.1 adoption: the epoch is stored before any section applies.
     if (currentLogEpoch === undefined) {
-      setMeta(this.#db, LOG_EPOCH_META_KEY, header.logEpoch);
+      setMeta(db, LOG_EPOCH_META_KEY, header.logEpoch);
     } else if (currentLogEpoch !== header.logEpoch) {
       throw invalidHostResponse(
         'the server changed logEpoch without requiring a reset',
@@ -6040,7 +5089,7 @@ export class SyncClient {
       let open: UnitRecord | undefined;
       for (const frame of message.frames) {
         if (frame.type === 'SUB_START') {
-          const unit = getUnit(this.#db, frame.id);
+          const unit = getUnit(db, frame.id);
           open = unit?.status === 'active' ? unit : undefined;
         } else if (frame.type === 'SUB_END' || frame.type === 'LIVE_START') {
           open = undefined;
@@ -6096,7 +5145,7 @@ export class SyncClient {
             const previousNeedsPull = this.#needsPull;
             const conflictCount = this.#conflicts.length;
             const rejectionCount = this.#rejections.length;
-            let outboxCount = countOutbox(this.#db);
+            let outboxCount = countOutbox(db);
             this.#applyBatch(
               (batch) => {
                 let drained = false;
@@ -6118,10 +5167,7 @@ export class SyncClient {
                   drained &&
                   results.some((result) => result === lastFinalPushResult)
                 ) {
-                  pruneCommitOutcomes(
-                    this.#db,
-                    this.#outcomeRetentionMaxEntries,
-                  );
+                  pruneCommitOutcomes(db, this.#outcomeRetentionMaxEntries);
                 }
               },
               () => this.#statusSnapshot(outboxCount),
@@ -6149,8 +5195,7 @@ export class SyncClient {
             // §4.4: a section of a unit the app released while the round was
             // in flight is skipped; it never re-creates the unit. A delta
             // carries no unit section (§8.2).
-            const unit =
-              mode === 'pull' ? getUnit(this.#db, frame.id) : undefined;
+            const unit = mode === 'pull' ? getUnit(db, frame.id) : undefined;
             section =
               unit?.status === 'active'
                 ? {
@@ -6277,7 +5322,7 @@ export class SyncClient {
                 return image !== undefined
                   ? () =>
                       applySqliteSegment(
-                        this.#db,
+                        db,
                         this.#schema,
                         table,
                         bytes,
@@ -6287,7 +5332,7 @@ export class SyncClient {
                           appliedRows,
                           onChunk: (rows) =>
                             recordAppliedRows(
-                              this.#db,
+                              db,
                               unitId,
                               image.segmentId,
                               rows,
@@ -6295,7 +5340,7 @@ export class SyncClient {
                         },
                       )
                   : applyRowsSegment(
-                      this.#db,
+                      db,
                       this.#schema,
                       table,
                       segment!,
@@ -6305,12 +5350,7 @@ export class SyncClient {
               },
             );
             if (frame.type === 'SEGMENT_REF' && !section.skip)
-              recordAppliedRows(
-                this.#db,
-                unitId,
-                frame.segmentId,
-                frame.rowCount,
-              );
+              recordAppliedRows(db, unitId, frame.segmentId, frame.rowCount);
             break;
           }
           case 'SUB_END': {
@@ -6339,7 +5379,7 @@ export class SyncClient {
           }
           case 'LIVE_START': {
             liveStart = frame;
-            const cursor = replicaCursor(this.#db);
+            const cursor = replicaCursor(db);
             if (mode === 'delta') {
               const end = message.frames.find(
                 (candidate) => candidate.type === 'LIVE_END',
@@ -6354,7 +5394,7 @@ export class SyncClient {
             }
             receivers =
               liveStart?.status === 'active'
-                ? loadUnits(this.#db).filter(
+                ? loadUnits(db).filter(
                     (unit) =>
                       owning(unit) &&
                       (mode === 'pull' || unit.cursor === undefined),
@@ -6392,7 +5432,7 @@ export class SyncClient {
           case 'LIVE_END': {
             if (mode === 'delta') {
               if (liveStart !== undefined) {
-                setMeta(this.#db, REPLICA_CURSOR_KEY, String(frame.throughSeq));
+                setMeta(db, REPLICA_CURSOR_KEY, String(frame.throughSeq));
                 deltaCursor = frame.throughSeq;
               }
               break;
@@ -6402,17 +5442,17 @@ export class SyncClient {
             liveEnded = true;
             const status = liveStart.status;
             const reasonCode = liveStart.reasonCode;
-            const before = replicaCursor(this.#db);
+            const before = replicaCursor(db);
             this.#applyBatch((batch) => {
               let cursor = status === 'unregistered' ? before : -1;
               const joined = Math.max(before, frame.throughSeq);
-              for (const unit of loadUnits(this.#db)) {
+              for (const unit of loadUnits(db)) {
                 if (unit.status !== 'active' || bootstrapping(unit)) continue;
                 if (status === 'reset') {
                   // §4.6 replica reset: every live unit bootstraps again;
                   // post-bootstrap units keep their cursors.
                   if (unit.cursor !== undefined) continue;
-                  saveUnit(this.#db, {
+                  saveUnit(db, {
                     ...unit,
                     reasonCode,
                     cursor: -1,
@@ -6428,7 +5468,7 @@ export class SyncClient {
                   );
                   if (next >= joined) cursor = joined;
                   if (unit.cursor !== undefined) {
-                    saveUnit(this.#db, {
+                    saveUnit(db, {
                       ...unit,
                       cursor: next >= joined ? undefined : next,
                     });
@@ -6436,13 +5476,13 @@ export class SyncClient {
                   }
                 }
               }
-              setMeta(this.#db, REPLICA_CURSOR_KEY, String(cursor));
-              setMeta(this.#db, ECHO_DIGEST_KEY, bytesToHex(frame.echoDigest));
+              setMeta(db, REPLICA_CURSOR_KEY, String(cursor));
+              setMeta(db, ECHO_DIGEST_KEY, bytesToHex(frame.echoDigest));
               if (status === 'unregistered')
-                this.#db.exec(`DELETE FROM ${META_TABLE} WHERE key=?`, [
+                db.exec(`DELETE FROM ${META_TABLE} WHERE key=?`, [
                   REGISTERED_DIGEST_KEY,
                 ]);
-              else setMeta(this.#db, REGISTERED_DIGEST_KEY, sentDigest!);
+              else setMeta(db, REGISTERED_DIGEST_KEY, sentDigest!);
             });
             break;
           }
@@ -6539,11 +5579,11 @@ export class SyncClient {
       }
     } else {
       // §8.2: after a pull round, ack the replica cursor while it is `>= 0`.
-      const cursor = replicaCursor(this.#db);
+      const cursor = replicaCursor(db);
       if (this.#socket !== undefined && cursor >= 0) this.#sendAck(cursor);
     }
 
-    const catchingUp = loadUnits(this.#db)
+    const catchingUp = loadUnits(db)
       .filter((unit) => unit.status === 'active' && unit.cursor !== undefined)
       .map((unit) => unit.id);
     // §7.1: a response without LIVE_END, one answered `unregistered` or
@@ -6571,7 +5611,7 @@ export class SyncClient {
     }
     // RFC 0005 D7: coverage completion, lease end, scope revocation and TTL are
     // evaluated once per round, after the apply.
-    this.#previousVersionLifetimeCheck();
+    this.#previousVersion.checkLifetime(this.#leaseState);
     return { ...summary, bootstrapping: catchingUp };
   }
 
@@ -6582,6 +5622,7 @@ export class SyncClient {
     batch: ChangeAccumulator,
     rejectionDetails: ReadonlyMap<number, RejectionDetails> | undefined,
   ): boolean {
+    const db = this.#db;
     const commit = commitsById.get(frame.clientCommitId);
     if (commit === undefined) return false;
     // `commitsById` is the round's send-time snapshot. The commit can leave
@@ -6589,9 +5630,9 @@ export class SyncClient {
     // the round was in flight, or an earlier duplicate frame in this response
     // already drained it. Its recorded outcome stands, and skipping keeps the
     // cached outbox count exact (a drain may only be counted once).
-    if (!this.#outboxCommitExists(frame.clientCommitId)) return false;
+    if (!outboxCommitExists(db, frame.clientCommitId)) return false;
     const rebase = () =>
-      this.#db.transaction(() => {
+      db.transaction(() => {
         this.#rollbackFailedCommit(commit, batch);
         // §7.2: rebasing reaches rows the same-row replay inside
         // `#rollbackFailedCommit` cannot: peers of a secondary UNIQUE index
@@ -6617,9 +5658,9 @@ export class SyncClient {
       // "already applied, you may have missed the ack".
       if (frame.commitSeq === undefined)
         throw invalidHostResponse('ACK lacks a commit sequence');
-      const delivered = retainFailedRows(this.#db, commit, frame.commitSeq);
+      const delivered = retainFailedRows(db, commit, frame.commitSeq);
       this.#setSyncNeeded(true);
-      recordCommitOutcome(this.#db, {
+      recordCommitOutcome(db, {
         clientCommitId: frame.clientCommitId,
         status: frame.status,
         recordedAtMs: this.#now(),
@@ -6632,7 +5673,7 @@ export class SyncClient {
       // its effect, so its layer leaves those rows like a rejected one. An
       // ACK with nothing delivered reconciles nothing and stays zero-work.
       if (delivered) rebase();
-      else deleteOutboxCommit(this.#db, frame.clientCommitId);
+      else deleteOutboxCommit(db, frame.clientCommitId);
       batch.status();
       batch.outcomes();
       summary.applied.push(frame.clientCommitId);
@@ -6699,7 +5740,7 @@ export class SyncClient {
         outcomeResults.push({ status: 'applied', opIndex: result.opIndex });
       }
     }
-    recordCommitOutcome(this.#db, {
+    recordCommitOutcome(db, {
       clientCommitId: frame.clientCommitId,
       status: outcomeResults.some((result) => result.status === 'conflict')
         ? 'conflict'
@@ -6712,20 +5753,11 @@ export class SyncClient {
     // §7.2: remove the rejected optimistic layer. Before-images restore
     // validator-rejected updates even when the server emitted no new COMMIT;
     // later pending overlays are then replayed with rebased before-images.
-    if (this.#retainFailedCommits) retainFailedRows(this.#db, commit);
+    if (this.#retainFailedCommits) retainFailedRows(db, commit);
     rebase();
     batch.status();
     summary.rejected.push(frame.clientCommitId);
     return true;
-  }
-
-  #outboxCommitExists(clientCommitId: string): boolean {
-    return (
-      this.#db.query(
-        `SELECT 1 FROM ${OUTBOX_TABLE} WHERE client_commit_id=? LIMIT 1`,
-        [clientCommitId],
-      ).length > 0
-    );
   }
 
   async #applyCommit(
@@ -6951,12 +5983,6 @@ export class SyncClient {
     }
   }
 
-  /** §5.4/§5.9.5: MUST NOT start a fetch at or past a URL's expiry. */
-  #refuseExpired(expiresAtMs: number | undefined, message: string): void {
-    if (expiresAtMs !== undefined && expiresAtMs <= this.#now())
-      throw new ClientSyncError('sync.segment_expired', message, true);
-  }
-
   async #downloadSegment(
     frame: SegmentRefFrame,
     scopes: UnitScopes,
@@ -6989,8 +6015,9 @@ export class SyncClient {
       ) {
         throw invalidRequest('a signed segment URL requires accept bit 3');
       }
-      this.#refuseExpired(
+      refuseExpired(
         frame.urlExpiresAtMs,
+        this.#now,
         `segment download grant expired; pull again (§5.4)`,
       );
       bytes = await fetchUrl(frame.url, received, signal, frame.byteLength);
@@ -7042,17 +6069,18 @@ export class SyncClient {
     end: SubEndFrame,
     summary: MutableSummary,
   ): void {
+    const db = this.#db;
     const { start } = section;
     // §4.4: SUB_END writes only into a unit that is still registered. An
     // unsubscribe during this round's awaits removed it.
-    const unit = getUnit(this.#db, start.id);
+    const unit = getUnit(db, start.id);
     if (unit?.status !== 'active') return;
     this.#applyBatch((batch) => {
       this.#unitWindow(unit);
       if (start.status === 'reset') {
         // §4.6: discard cursor and resume token; the rows stay until the
         // bootstrap replaces them. Staleness, not a purge.
-        saveUnit(this.#db, {
+        saveUnit(db, {
           ...unit,
           reasonCode: start.reasonCode,
           ...UNIT_RESTART,
@@ -7083,11 +6111,11 @@ export class SyncClient {
             batch,
             table,
             last,
-            unitOwners((units ??= loadUnits(this.#db)), table, unit.id),
+            unitOwners((units ??= loadUnits(db)), table, unit.id),
           );
       }
       if (revoked || failed) {
-        saveUnit(this.#db, {
+        saveUnit(db, {
           ...unit,
           status: failed ? 'failed' : 'revoked',
           reasonCode: failed ? 'sync.scope_revoked' : start.reasonCode,
@@ -7102,7 +6130,7 @@ export class SyncClient {
       // §3.3: the server accepted the unit, so a later refusal re-arms once.
       this.#windowArmed.delete(unit.id);
       const fresh = rearmed || start.bootstrap;
-      saveUnit(this.#db, {
+      saveUnit(db, {
         ...unit,
         reasonCode: undefined,
         echo: start.fenced,
@@ -7129,7 +6157,7 @@ export class SyncClient {
           ? pairScopes(unit.scopes, table.name, start.fenced)
           : undefined;
         if (effective === undefined) continue;
-        const covered = this.#db
+        const covered = db
           .query(
             `SELECT id,intent,base FROM ${RETAINED_ROWS} WHERE tbl=? AND commit_seq<=?`,
             [table.name, end.nextCursor],
@@ -7145,14 +6173,9 @@ export class SyncClient {
         const scope = covered.map((row) =>
           JSON.stringify([table.name, String(row.id)]),
         );
-        restoreFailedBases(this.#db, this.#schema, scope);
+        restoreFailedBases(db, this.#schema, scope);
         for (const row of covered)
-          dropRetainedThrough(
-            this.#db,
-            table.name,
-            String(row.id),
-            end.nextCursor,
-          );
+          dropRetainedThrough(db, table.name, String(row.id), end.nextCursor);
         batch.table(table.name);
         this.#replayOutbox(scope, false);
       }
@@ -7606,6 +6629,7 @@ export class SyncClient {
     restoreBases = true,
     observe = true,
   ): void {
+    const db = this.#db;
     if (scope?.length === 0) return;
     const replay = (batch?: ChangeAccumulator) => {
       // §7.4.4: classify value-unencodable pending commits inside the
@@ -7615,16 +6639,11 @@ export class SyncClient {
       // boundaries and to the send-time drop, so a partial rebuild never drops
       // a commit whose other tables are outside the scope.
       if (scope === undefined) this.#dropUnencodableOutbox();
-      if (restoreBases) restoreFailedBases(this.#db, this.#schema, scope);
-      const acknowledged = failedOverlayCommits(
-        this.#db,
-        true,
-        scope,
-        this.#schema,
-      );
-      const outbox = new Set(listOutbox(this.#db, scope));
+      if (restoreBases) restoreFailedBases(db, this.#schema, scope);
+      const acknowledged = failedOverlayCommits(db, true, scope, this.#schema);
+      const outbox = new Set(listOutbox(db, scope));
       const pending = [
-        ...failedOverlayCommits(this.#db, false, scope, this.#schema),
+        ...failedOverlayCommits(db, false, scope, this.#schema),
         ...outbox,
       ].sort((a, b) => a.createdAtMs - b.createdAtMs || a.seq - b.seq);
       // §7.2: a caller that restored the bases itself has just written the
@@ -7636,7 +6655,7 @@ export class SyncClient {
       for (const commit of [...acknowledged, ...pending]) {
         if (rebased !== undefined && outbox.has(commit))
           replaceOutboxBeforeImages(
-            this.#db,
+            db,
             commit,
             this.#captureBeforeImages(commit.operations, rebased),
           );
@@ -7655,7 +6674,7 @@ export class SyncClient {
     const priorRejections = [...this.#rejections];
     try {
       if (observe) this.#applyBatch(replay);
-      else this.#db.transaction(() => replay());
+      else db.transaction(() => replay());
     } catch (error) {
       // SQLite rolled the reconciliation back: mirror that rollback for the
       // in-memory rejection cache, so a later failure in the same transaction
@@ -7666,7 +6685,7 @@ export class SyncClient {
   }
 
   #deleteUnreferencedBlobs(): void {
-    if (!this.#hasBlobs) return;
+    if (!this.#blobs.hasBlobs) return;
     deleteUnreferencedCachedBlobs(this.#db, this.#schema);
   }
 

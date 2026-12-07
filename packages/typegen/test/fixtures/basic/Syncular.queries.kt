@@ -6,6 +6,7 @@ package dev.syncular.basic
 
 import dev.syncular.JsonValue
 import dev.syncular.SyncularClient
+import dev.syncular.SyncularException
 
 sealed class SyncularQueryPresence<out T> {
     object Absent : SyncularQueryPresence<Nothing>()
@@ -27,7 +28,7 @@ private fun queryRowBytes(value: JsonValue?): ByteArray? {
     val hex = value?.get("\$bytes")?.string ?: return null
     if (hex.length % 2 != 0) return null
     return ByteArray(hex.length / 2) { i ->
-        hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        hex.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: return null
     }
 }
 
@@ -44,9 +45,11 @@ data class BooleanResultsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): BooleanResultsRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val isDone = queryRowBool(row["isDone"]) ?: return null
             val maybeDone = queryRowBool(row["maybeDone"])
+            if (maybeDone == null && row["maybeDone"]?.let { it != JsonValue.Null } == true) return null
             return BooleanResultsRow(id, isDone, maybeDone)
         }
     }
@@ -59,8 +62,10 @@ data class FindDocByOrgRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): FindDocByOrgRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val body = row["body"]?.string
+            if (body == null && row["body"]?.let { it != JsonValue.Null } == true) return null
             return FindDocByOrgRow(id, body)
         }
     }
@@ -75,10 +80,14 @@ data class DocValueTypesRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): DocValueTypesRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val attachment = queryRowBytes(row["attachment"])
+            if (attachment == null && row["attachment"]?.let { it != JsonValue.Null } == true) return null
             val bodyDoc = queryRowBytes(row["bodyDoc"])
+            if (bodyDoc == null && row["bodyDoc"]?.let { it != JsonValue.Null } == true) return null
             val remoteBlob = row["remoteBlob"]?.string
+            if (remoteBlob == null && row["remoteBlob"]?.let { it != JsonValue.Null } == true) return null
             return DocValueTypesRow(id, attachment, bodyDoc, remoteBlob)
         }
     }
@@ -92,8 +101,10 @@ data class DocWithBodyRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): DocWithBodyRow? {
+            if (row !is JsonValue.Obj) return null
             val docId = row["docId"]?.string ?: return null
             val body = row["body"]?.string
+            if (body == null && row["body"]?.let { it != JsonValue.Null } == true) return null
             val taskTitle = row["taskTitle"]?.string ?: return null
             return DocWithBodyRow(docId, body, taskTitle)
         }
@@ -107,8 +118,10 @@ data class DocsInProjectRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): DocsInProjectRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val body = row["body"]?.string
+            if (body == null && row["body"]?.let { it != JsonValue.Null } == true) return null
             return DocsInProjectRow(id, body)
         }
     }
@@ -121,6 +134,7 @@ data class HostBooleanRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): HostBooleanRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val done = queryRowBool(row["done"]) ?: return null
             return HostBooleanRow(id, done)
@@ -138,11 +152,14 @@ data class ListProjectTasksRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ListProjectTasksRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val done = queryRowBool(row["done"]) ?: return null
             val priority = row["priority"]?.number?.toLong()
+            if (priority == null && row["priority"]?.let { it != JsonValue.Null } == true) return null
             val estimate = row["estimate"]?.number
+            if (estimate == null && row["estimate"]?.let { it != JsonValue.Null } == true) return null
             return ListProjectTasksRow(id, title, done, priority, estimate)
         }
     }
@@ -156,9 +173,11 @@ data class OuterJoinValuesRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): OuterJoinValuesRow? {
+            if (row !is JsonValue.Obj) return null
             val taskId = row["taskId"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val docBody = row["docBody"]?.string
+            if (docBody == null && row["docBody"]?.let { it != JsonValue.Null } == true) return null
             return OuterJoinValuesRow(taskId, title, docBody)
         }
     }
@@ -171,8 +190,10 @@ data class ProjectDocCountRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ProjectDocCountRow? {
+            if (row !is JsonValue.Obj) return null
             val projectId = row["projectId"]?.string ?: return null
             val docCount = row["docCount"]?.number?.toLong()
+            if (docCount == null && row["docCount"]?.let { it != JsonValue.Null } == true) return null
             return ProjectDocCountRow(projectId, docCount)
         }
     }
@@ -186,9 +207,11 @@ data class ReportingTasksByPriorityRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ReportingTasksByPriorityRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val priority = row["priority"]?.number?.toLong()
+            if (priority == null && row["priority"]?.let { it != JsonValue.Null } == true) return null
             return ReportingTasksByPriorityRow(id, title, priority)
         }
     }
@@ -202,6 +225,7 @@ data class ReportOpenTasksRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ReportOpenTasksRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val done = queryRowBool(row["done"]) ?: return null
@@ -218,9 +242,11 @@ data class ReportDocScoresRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): ReportDocScoresRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val orgId = row["orgId"]?.string ?: return null
             val score = row["score"]?.number
+            if (score == null && row["score"]?.let { it != JsonValue.Null } == true) return null
             return ReportDocScoresRow(id, orgId, score)
         }
     }
@@ -233,6 +259,7 @@ data class TaskTitlesRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskTitlesRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             return TaskTitlesRow(id, title)
@@ -250,11 +277,15 @@ data class TaskValueTypesRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskValueTypesRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val done = queryRowBool(row["done"]) ?: return null
             val priority = row["priority"]?.number?.toLong()
+            if (priority == null && row["priority"]?.let { it != JsonValue.Null } == true) return null
             val estimate = row["estimate"]?.number
+            if (estimate == null && row["estimate"]?.let { it != JsonValue.Null } == true) return null
             val meta = row["meta"]?.string
+            if (meta == null && row["meta"]?.let { it != JsonValue.Null } == true) return null
             return TaskValueTypesRow(id, done, priority, estimate, meta)
         }
     }
@@ -267,6 +298,7 @@ data class TasksInProjectsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TasksInProjectsRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             return TasksInProjectsRow(id, title)
@@ -281,6 +313,7 @@ data class TasksSinceRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TasksSinceRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             return TasksSinceRow(id, title)
@@ -295,6 +328,7 @@ data class TaskRevisionsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskRevisionsRow? {
+            if (row !is JsonValue.Obj) return null
             val taskId = row["taskId"]?.string ?: return null
             val revisionId = row["revisionId"]?.string ?: return null
             return TaskRevisionsRow(taskId, revisionId)
@@ -311,10 +345,12 @@ data class FacilityDocsRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): FacilityDocsRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val orgId = row["orgId"]?.string ?: return null
             val projectId = row["projectId"]?.string ?: return null
             val body = row["body"]?.string
+            if (body == null && row["body"]?.let { it != JsonValue.Null } == true) return null
             return FacilityDocsRow(id, orgId, projectId, body)
         }
     }
@@ -328,9 +364,11 @@ data class JoinedSyncCoverageRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): JoinedSyncCoverageRow? {
+            if (row !is JsonValue.Obj) return null
             val taskId = row["taskId"]?.string ?: return null
             val docId = row["docId"]?.string ?: return null
             val body = row["body"]?.string
+            if (body == null && row["body"]?.let { it != JsonValue.Null } == true) return null
             return JoinedSyncCoverageRow(taskId, docId, body)
         }
     }
@@ -344,6 +382,7 @@ data class TaskPriorityPeersRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskPriorityPeersRow? {
+            if (row !is JsonValue.Obj) return null
             val taskId = row["taskId"]?.string ?: return null
             val peerId = row["peerId"]?.string ?: return null
             val title = row["title"]?.string ?: return null
@@ -359,8 +398,10 @@ data class TaskMetaFilterRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskMetaFilterRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val meta = row["meta"]?.string
+            if (meta == null && row["meta"]?.let { it != JsonValue.Null } == true) return null
             return TaskMetaFilterRow(id, meta)
         }
     }
@@ -385,11 +426,14 @@ data class SearchTasksRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): SearchTasksRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val done = queryRowBool(row["done"]) ?: return null
             val priority = row["priority"]?.number?.toLong()
+            if (priority == null && row["priority"]?.let { it != JsonValue.Null } == true) return null
             val estimatedAt = row["estimatedAt"]?.number?.toLong()
+            if (estimatedAt == null && row["estimatedAt"]?.let { it != JsonValue.Null } == true) return null
             return SearchTasksRow(id, title, done, priority, estimatedAt)
         }
     }
@@ -408,9 +452,11 @@ data class TaskEstimateRangeRow(
 ) {
     companion object {
         fun fromRow(row: JsonValue): TaskEstimateRangeRow? {
+            if (row !is JsonValue.Obj) return null
             val id = row["id"]?.string ?: return null
             val title = row["title"]?.string ?: return null
             val estimate = row["estimate"]?.number
+            if (estimate == null && row["estimate"]?.let { it != JsonValue.Null } == true) return null
             return TaskEstimateRangeRow(id, title, estimate)
         }
     }
@@ -423,7 +469,9 @@ object BasicSchemaQueries {
 
         /** Run the booleanResults named query (SELECT-only). */
         fun booleanResults(client: SyncularClient): List<BooleanResultsRow> {
-            return client.query(booleanResultsSql).mapNotNull { BooleanResultsRow.fromRow(it) }
+            return client.query(booleanResultsSql).map { row ->
+                BooleanResultsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("booleanResults")))
+            }
         }
 
         val findDocByOrgTables = listOf("docs")
@@ -432,7 +480,9 @@ object BasicSchemaQueries {
         /** Run the findDocByOrg named query (SELECT-only). */
         fun findDocByOrg(client: SyncularClient, orgId: String): List<FindDocByOrgRow> {
             val params = listOf(JsonValue.of(orgId))
-            return client.query(findDocByOrgSql, params).mapNotNull { FindDocByOrgRow.fromRow(it) }
+            return client.query(findDocByOrgSql, params).map { row ->
+                FindDocByOrgRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("findDocByOrg")))
+            }
         }
 
         val docValueTypesTables = listOf("docs")
@@ -441,7 +491,9 @@ object BasicSchemaQueries {
         /** Run the docValueTypes named query (SELECT-only). */
         fun docValueTypes(client: SyncularClient, id: String): List<DocValueTypesRow> {
             val params = listOf(JsonValue.of(id))
-            return client.query(docValueTypesSql, params).mapNotNull { DocValueTypesRow.fromRow(it) }
+            return client.query(docValueTypesSql, params).map { row ->
+                DocValueTypesRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("docValueTypes")))
+            }
         }
 
         val docWithBodyTables = listOf("docs", "tasks")
@@ -450,7 +502,9 @@ object BasicSchemaQueries {
         /** Run the docWithBody named query (SELECT-only). */
         fun docWithBody(client: SyncularClient, orgId: String): List<DocWithBodyRow> {
             val params = listOf(JsonValue.of(orgId))
-            return client.query(docWithBodySql, params).mapNotNull { DocWithBodyRow.fromRow(it) }
+            return client.query(docWithBodySql, params).map { row ->
+                DocWithBodyRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("docWithBody")))
+            }
         }
 
         val docsInProjectTables = listOf("docs")
@@ -459,7 +513,9 @@ object BasicSchemaQueries {
         /** Run the docsInProject named query (SELECT-only). */
         fun docsInProject(client: SyncularClient, orgId: String, projectId: String): List<DocsInProjectRow> {
             val params = listOf(JsonValue.of(orgId), JsonValue.of(projectId))
-            return client.query(docsInProjectSql, params).mapNotNull { DocsInProjectRow.fromRow(it) }
+            return client.query(docsInProjectSql, params).map { row ->
+                DocsInProjectRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("docsInProject")))
+            }
         }
 
         val hostBooleanTables = listOf("tasks")
@@ -468,7 +524,9 @@ object BasicSchemaQueries {
         /** Run the hostBoolean named query (SELECT-only). */
         fun hostBoolean(client: SyncularClient, projectId: String): List<HostBooleanRow> {
             val params = listOf(JsonValue.of(projectId))
-            return client.query(hostBooleanSql, params).mapNotNull { HostBooleanRow.fromRow(it) }
+            return client.query(hostBooleanSql, params).map { row ->
+                HostBooleanRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("hostBoolean")))
+            }
         }
 
         val listProjectTasksTables = listOf("tasks")
@@ -477,7 +535,9 @@ object BasicSchemaQueries {
         /** Run the listProjectTasks named query (SELECT-only). */
         fun listProjectTasks(client: SyncularClient, projectId: String): List<ListProjectTasksRow> {
             val params = listOf(JsonValue.of(projectId))
-            return client.query(listProjectTasksSql, params).mapNotNull { ListProjectTasksRow.fromRow(it) }
+            return client.query(listProjectTasksSql, params).map { row ->
+                ListProjectTasksRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("listProjectTasks")))
+            }
         }
 
         val outerJoinValuesTables = listOf("docs", "tasks")
@@ -486,7 +546,9 @@ object BasicSchemaQueries {
         /** Run the outerJoinValues named query (SELECT-only). */
         fun outerJoinValues(client: SyncularClient, taskId: String): List<OuterJoinValuesRow> {
             val params = listOf(JsonValue.of(taskId))
-            return client.query(outerJoinValuesSql, params).mapNotNull { OuterJoinValuesRow.fromRow(it) }
+            return client.query(outerJoinValuesSql, params).map { row ->
+                OuterJoinValuesRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("outerJoinValues")))
+            }
         }
 
         val projectDocCountTables = listOf("docs")
@@ -494,7 +556,9 @@ object BasicSchemaQueries {
 
         /** Run the projectDocCount named query (SELECT-only). */
         fun projectDocCount(client: SyncularClient): List<ProjectDocCountRow> {
-            return client.query(projectDocCountSql).mapNotNull { ProjectDocCountRow.fromRow(it) }
+            return client.query(projectDocCountSql).map { row ->
+                ProjectDocCountRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("projectDocCount")))
+            }
         }
 
         val reportingTasksByPriorityTables = listOf("tasks")
@@ -503,7 +567,9 @@ object BasicSchemaQueries {
         /** Run the reportingTasksByPriority named query (SELECT-only). */
         fun reportingTasksByPriority(client: SyncularClient, priority: Long): List<ReportingTasksByPriorityRow> {
             val params = listOf(JsonValue.of(priority.toDouble()))
-            return client.query(reportingTasksByPrioritySql, params).mapNotNull { ReportingTasksByPriorityRow.fromRow(it) }
+            return client.query(reportingTasksByPrioritySql, params).map { row ->
+                ReportingTasksByPriorityRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("reportingTasksByPriority")))
+            }
         }
 
         val reportOpenTasksTables = listOf("tasks")
@@ -512,7 +578,9 @@ object BasicSchemaQueries {
         /** Run the reportOpenTasks named query (SELECT-only). */
         fun reportOpenTasks(client: SyncularClient, projectId: String): List<ReportOpenTasksRow> {
             val params = listOf(JsonValue.of(projectId))
-            return client.query(reportOpenTasksSql, params).mapNotNull { ReportOpenTasksRow.fromRow(it) }
+            return client.query(reportOpenTasksSql, params).map { row ->
+                ReportOpenTasksRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("reportOpenTasks")))
+            }
         }
 
         val reportDocScoresTables = listOf("docs")
@@ -521,7 +589,9 @@ object BasicSchemaQueries {
         /** Run the reportDocScores named query (SELECT-only). */
         fun reportDocScores(client: SyncularClient, minScore: Double): List<ReportDocScoresRow> {
             val params = listOf(JsonValue.of(minScore))
-            return client.query(reportDocScoresSql, params).mapNotNull { ReportDocScoresRow.fromRow(it) }
+            return client.query(reportDocScoresSql, params).map { row ->
+                ReportDocScoresRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("reportDocScores")))
+            }
         }
 
         val taskTitlesTables = listOf("tasks")
@@ -529,7 +599,9 @@ object BasicSchemaQueries {
 
         /** Run the taskTitles named query (SELECT-only). */
         fun taskTitles(client: SyncularClient): List<TaskTitlesRow> {
-            return client.query(taskTitlesSql).mapNotNull { TaskTitlesRow.fromRow(it) }
+            return client.query(taskTitlesSql).map { row ->
+                TaskTitlesRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskTitles")))
+            }
         }
 
         val taskValueTypesTables = listOf("tasks")
@@ -538,7 +610,9 @@ object BasicSchemaQueries {
         /** Run the taskValueTypes named query (SELECT-only). */
         fun taskValueTypes(client: SyncularClient, id: String): List<TaskValueTypesRow> {
             val params = listOf(JsonValue.of(id))
-            return client.query(taskValueTypesSql, params).mapNotNull { TaskValueTypesRow.fromRow(it) }
+            return client.query(taskValueTypesSql, params).map { row ->
+                TaskValueTypesRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskValueTypes")))
+            }
         }
 
         val tasksInProjectsTables = listOf("tasks")
@@ -547,7 +621,9 @@ object BasicSchemaQueries {
         /** Run the tasksInProjects named query (SELECT-only). */
         fun tasksInProjects(client: SyncularClient, first: String, second: String): List<TasksInProjectsRow> {
             val params = listOf(JsonValue.of(first), JsonValue.of(second))
-            return client.query(tasksInProjectsSql, params).mapNotNull { TasksInProjectsRow.fromRow(it) }
+            return client.query(tasksInProjectsSql, params).map { row ->
+                TasksInProjectsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("tasksInProjects")))
+            }
         }
 
         val tasksSinceTables = listOf("tasks")
@@ -556,7 +632,9 @@ object BasicSchemaQueries {
         /** Run the tasksSince named query (SELECT-only). */
         fun tasksSince(client: SyncularClient, sinceMs: Long): List<TasksSinceRow> {
             val params = listOf(JsonValue.of(sinceMs.toDouble()))
-            return client.query(tasksSinceSql, params).mapNotNull { TasksSinceRow.fromRow(it) }
+            return client.query(tasksSinceSql, params).map { row ->
+                TasksSinceRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("tasksSince")))
+            }
         }
 
         val taskRevisionsTables = listOf("doc_revisions", "tasks")
@@ -569,7 +647,9 @@ object BasicSchemaQueries {
                 0 -> Pair("select t.id AS \"taskId\", r.id AS \"revisionId\" from tasks as t join doc_revisions as r on r.doc_id = t.id where t.project_id = ? and r.org_id = ? and r.project_id = ? order by t.id, r.id", listOf(JsonValue.of(projectId), JsonValue.of(orgId), JsonValue.of(revisionProjectId)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { TaskRevisionsRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                TaskRevisionsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskRevisions")))
+            }
         }
 
         val facilityDocsTables = listOf("docs")
@@ -582,7 +662,9 @@ object BasicSchemaQueries {
                 0 -> Pair("select docs.id, docs.org_id AS \"orgId\", docs.project_id AS \"projectId\", docs.body from docs where docs.org_id = ? order by docs.id", listOf(JsonValue.of(orgId)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { FacilityDocsRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                FacilityDocsRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("facilityDocs")))
+            }
         }
 
         val joinedSyncCoverageTables = listOf("docs", "tasks")
@@ -595,7 +677,9 @@ object BasicSchemaQueries {
                 0 -> Pair("select t.id AS \"taskId\", d.id AS \"docId\", d.body from tasks as t join docs as d on d.project_id = t.project_id where t.project_id = ? and d.org_id = ? order by t.id, d.id", listOf(JsonValue.of(projectId), JsonValue.of(orgId)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { JoinedSyncCoverageRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                JoinedSyncCoverageRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("joinedSyncCoverage")))
+            }
         }
 
         val taskPriorityPeersTables = listOf("tasks")
@@ -608,7 +692,9 @@ object BasicSchemaQueries {
                 0 -> Pair("select a.id AS \"taskId\", b.id AS \"peerId\", b.title from tasks as a join tasks as b on b.priority = a.priority and b.id <> a.id where a.project_id = ?1 and b.project_id = ?1 order by a.id, b.id", listOf(JsonValue.of(projectId)))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { TaskPriorityPeersRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                TaskPriorityPeersRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskPriorityPeers")))
+            }
         }
 
         val taskMetaFilterTables = listOf("tasks")
@@ -623,7 +709,9 @@ object BasicSchemaQueries {
                 1 -> Pair("select id, meta from tasks where tasks.project_id = ? and ( meta is ?) order by id", listOf(JsonValue.of(projectId), when (val presence = meta) { is SyncularQueryPresence.Present -> presence.value?.let { JsonValue.of(it) } ?: JsonValue.Null; SyncularQueryPresence.Absent -> JsonValue.Null }))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { TaskMetaFilterRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                TaskMetaFilterRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskMetaFilter")))
+            }
         }
 
         val searchTasksTables = listOf("tasks")
@@ -644,7 +732,9 @@ object BasicSchemaQueries {
                 5 -> Pair("select id, title, done, priority, estimated_at AS \"estimatedAt\" from tasks where tasks.project_id = ? and case when ? = 0 then 1 else ( ( title like '%' || ? || '%' )) end and case when ? = 0 then 1 else ( priority >= ?) end and case when ? = 0 then 1 else ( done = 0 ) end order by title desc, id desc limit min(coalesce(?, 50), 200)", listOf(JsonValue.of(projectId), JsonValue.of(needle != null), needle?.let { JsonValue.of(it) } ?: JsonValue.Null, JsonValue.of(minPriority != null), minPriority?.let { JsonValue.of(it.toDouble()) } ?: JsonValue.Null, JsonValue.of(openOnly), JsonValue.of(effectivePageSize.toDouble())))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { SearchTasksRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                SearchTasksRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("searchTasks")))
+            }
         }
 
         val taskEstimateRangeTables = listOf("tasks")
@@ -659,6 +749,8 @@ object BasicSchemaQueries {
                 1 -> Pair("select id, title, estimate from tasks where tasks.project_id = ? and ( estimated_at between ? and ?)", listOf(JsonValue.of(projectId), range?.let { value -> JsonValue.of(value.start.toDouble()) } ?: JsonValue.Null, range?.let { value -> JsonValue.of(value.end.toDouble()) } ?: JsonValue.Null))
                 else -> error("invalid generated SYQL statement index")
             }
-            return client.query(selected.first, selected.second).mapNotNull { TaskEstimateRangeRow.fromRow(it) }
+            return client.query(selected.first, selected.second).map { row ->
+                TaskEstimateRangeRow.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of("taskEstimateRange")))
+            }
         }
 }

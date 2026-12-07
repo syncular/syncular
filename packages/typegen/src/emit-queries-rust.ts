@@ -11,10 +11,15 @@ import {
   authorityDeclaration,
   type QueryColumn,
   type QueryParam,
-  type QuerySyqlPlanBind,
   type QuerySyqlPublicInput,
-  syqlInput,
 } from './query';
+import {
+  type SyqlEmitBind,
+  type SyqlEmitControl,
+  syqlEmitPlan,
+  syqlStatementIndex,
+  syqlDefaultSortProfile,
+} from './syql-emit-plan';
 
 const RUST_TYPE: Readonly<Record<IrColumnType, string>> = {
   string: 'String',
@@ -127,39 +132,28 @@ function optionalBindValue(
   return `match ${option} { Some(value) => ${bindValue(type, 'value', input)}, None => QueryValue::Null }`;
 }
 
-function syqlControlActive(query: AnalyzedQuery, name: string): string {
-  const input = syqlInput(query, name);
-  const access = `params.${field(input.langName)}`;
-  if (input.kind === 'value' && input.default === false) return access;
-  if (input.kind === 'value' && input.nullable) {
+function syqlControlActive(control: SyqlEmitControl): string {
+  const access = `params.${field(control.name)}`;
+  if (control.test === 'boolean') return access;
+  if (control.test === 'presence')
     return `matches!(&${access}, SyqlPresence::Present(_))`;
-  }
-  if (input.kind === 'value' || input.kind === 'group') {
-    return `${access}.is_some()`;
-  }
-  throw new Error(`${name} is not an activation control`);
+  return `${access}.is_some()`;
 }
 
-function syqlBindExpr(query: AnalyzedQuery, bind: QuerySyqlPlanBind): string {
+function syqlBindExpr(bind: SyqlEmitBind): string {
   if (bind.kind === 'condition-active') {
     const active = bind.controls
-      .map((control) => syqlControlActive(query, control))
+      .map((control) => syqlControlActive(control))
       .join(' && ');
     return `bind_boolean(&(${active}))`;
   }
-  const input = syqlInput(query, bind.input);
+  const { input } = bind;
   const access = `params.${field(input.langName)}`;
   if (bind.kind === 'limit') {
     return `bind_integer(&effective_${field(input.langName)})`;
   }
   if (bind.kind === 'group-member') {
-    if (input.kind !== 'group') throw new Error('group bind/input mismatch');
-    const member = input.members.find(
-      (candidate) => candidate.name === bind.member,
-    );
-    if (member === undefined) {
-      throw new Error(`unknown group member ${bind.member}`);
-    }
+    const { member } = bind;
     const memberAccess = `&group.${field(member.langName)}`;
     const present = member.nullable
       ? optionalBindValue(
@@ -174,17 +168,13 @@ function syqlBindExpr(query: AnalyzedQuery, bind: QuerySyqlPlanBind): string {
         );
     return `match &${access} { Some(group) => ${present}, None => QueryValue::Null }`;
   }
-  if (input.kind !== 'value') throw new Error('value bind/input mismatch');
-  if (input.default === false || (input.required && !input.nullable)) {
-    return bindValue(input.type, `&${access}`, input.langName);
+  const { type, langName } = bind.input;
+  if (bind.mode === 'boolean-default' || bind.mode === 'required')
+    return bindValue(type, `&${access}`, langName);
+  if (bind.mode === 'presence') {
+    return `match &${access} { SyqlPresence::Absent | SyqlPresence::Present(None) => QueryValue::Null, SyqlPresence::Present(Some(value)) => ${bindValue(type, 'value', langName)} }`;
   }
-  if (input.required) {
-    return optionalBindValue(input.type, `&${access}`, input.langName);
-  }
-  if (input.nullable) {
-    return `match &${access} { SyqlPresence::Absent | SyqlPresence::Present(None) => QueryValue::Null, SyqlPresence::Present(Some(value)) => ${bindValue(input.type, 'value', input.langName)} }`;
-  }
-  return optionalBindValue(input.type, `&${access}`, input.langName);
+  return optionalBindValue(type, `&${access}`, langName);
 }
 
 function plainBindExpr(param: QueryParam): string {
@@ -328,11 +318,7 @@ function emitParams(query: AnalyzedQuery): string[] {
     } else if (input.kind === 'value' && input.nullable) {
       lines.push(`                ${name}: SyqlPresence::Absent,`);
     } else if (input.kind === 'sort') {
-      const profile = input.profiles.find(
-        (candidate) => candidate.name === input.defaultProfile,
-      );
-      if (profile === undefined)
-        throw new Error('missing default sort profile');
+      const profile = syqlDefaultSortProfile(input);
       lines.push(
         `                ${name}: ${typeName(input.langName)}::${typeName(profile.langName)},`,
       );
@@ -379,39 +365,38 @@ function emitSelect(query: AnalyzedQuery): string[] {
       '    }',
     ];
   }
-  const metadata = query.syql;
+  const plan = syqlEmitPlan(query);
   const lines = [
-    `    pub fn select(${metadata.inputs.length === 0 ? '_params' : 'params'}: &Params) -> Result<SelectedQuery, QueryError> {`,
+    `    pub fn select(${plan.inputs.length === 0 ? '_params' : 'params'}: &Params) -> Result<SelectedQuery, QueryError> {`,
   ];
-  const limit = metadata.inputs.find((input) => input.kind === 'limit');
-  if (limit?.kind === 'limit') {
+  const limit = plan.limit;
+  if (limit !== undefined) {
     const name = field(limit.langName);
     lines.push(
       `        let effective_${name} = params.${name}.unwrap_or(${limit.defaultSize});`,
-      `        if !(1..=${limit.maxSize}).contains(&effective_${name}) {`,
+      `        if !(${limit.minSize}..=${limit.maxSize}).contains(&effective_${name}) {`,
       '            return Err(QueryError::Input {',
       '                code: "SYQL_RUNTIME_INVALID_LIMIT",',
       '                query: ID,',
-      `                message: ${quote(`${query.name}: limit must be an integer from 1 through ${limit.maxSize}`)}.to_owned(),`,
+      `                message: ${quote(`${query.name}: limit must be an integer from ${limit.minSize} through ${limit.maxSize}`)}.to_owned(),`,
       '            });',
       '        }',
     );
   }
   const usesActivationMask =
-    metadata.plan.backend === 'variants' &&
-    metadata.plan.activationControls.length > 0;
+    plan.dispatch.usesMask && plan.dispatch.controls.length > 0;
   if (usesActivationMask) {
     lines.push('        let mut activation_mask = 0usize;');
-    metadata.plan.activationControls.forEach((control, index) => {
+    plan.dispatch.controls.forEach((control) => {
       lines.push(
-        `        if ${syqlControlActive(query, control)} {`,
-        `            activation_mask |= ${2 ** index};`,
+        `        if ${syqlControlActive(control)} {`,
+        `            activation_mask |= ${control.bit};`,
         '        }',
       );
     });
   }
-  const sort = metadata.inputs.find((input) => input.kind === 'sort');
-  if (sort?.kind === 'sort') {
+  const sort = plan.sort;
+  if (sort !== undefined) {
     lines.push(
       `        let sort_index = match params.${field(sort.langName)} {`,
     );
@@ -422,21 +407,18 @@ function emitSelect(query: AnalyzedQuery): string[] {
     });
     lines.push('        };');
   }
-  const sortIndex = sort?.kind === 'sort' ? 'sort_index' : '0usize';
-  const profileCount = sort?.kind === 'sort' ? sort.profiles.length : 1;
+  const sortIndex = sort !== undefined ? 'sort_index' : '0usize';
   const index = usesActivationMask
-    ? profileCount === 1
+    ? plan.dispatch.profileCount === 1
       ? 'activation_mask'
-      : `activation_mask * ${profileCount} + ${sortIndex}`
+      : syqlStatementIndex(plan.dispatch, sortIndex, 'activation_mask')
     : sortIndex;
   lines.push(
     `        let statement_index = ${index};`,
     '        match statement_index {',
   );
-  metadata.plan.statements.forEach((statement, statementIndex) => {
-    const binds = statement.binds
-      .map((bind) => syqlBindExpr(query, bind))
-      .join(', ');
+  plan.statements.forEach((statement, statementIndex) => {
+    const binds = statement.binds.map((bind) => syqlBindExpr(bind)).join(', ');
     lines.push(
       `            ${statementIndex} => Ok(SelectedQuery {`,
       `                sql: ${quote(statement.positionalSql)},`,

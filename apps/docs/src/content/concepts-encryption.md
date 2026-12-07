@@ -192,6 +192,9 @@ Typegen types `sealedKey` as a nullable string. Filter with `WHERE _sync_sealed_
 
 A sealed row is read-only. `mutate`, `patch` and delete of it fail at once with `client.encryption_key_missing`, because a write would send NULL over ciphertext the device cannot see. A write queued before the row arrived sealed stays pending: the row stays sealed, shows that write's plain columns, and keeps its encrypted columns NULL until the key arrives. The client keeps the row's envelopes locally. When `activateSecurity()` installs a keyring that holds the key, or `addEncryptionKeys()` adds it, the client decrypts the row, clears `_sync_sealed_key` and publishes the change. A wrong key or a corrupt envelope still fails the round with `client.decrypt_failed`.
 
+The TypeScript client stores new sealed envelopes as base64 in local SQLite.
+The client can still reveal envelopes stored as byte arrays in existing replicas.
+
 Render a NULL encrypted column of a sealed row as locked, never as empty: NULL there means the value is unknown on this device.
 
 ### What a write sends

@@ -19,7 +19,7 @@ import {
   type RowColumn,
   type RowValue,
 } from '@syncular/core';
-import { invalidRequest } from './errors';
+import { invalidRequest, localStateCorrupt } from './errors';
 import type { CompiledClientTable } from './schema';
 
 /**
@@ -150,7 +150,7 @@ export async function encryptRowValues<T extends RowValue | undefined>(
 /** §5.11 sealed state of a row: the `_sync_sealed_key` and `_sync_sealed` cells. */
 export interface SealedRow {
   readonly keyId: string;
-  /** JSON object of encrypted column name → envelope bytes. */
+  /** JSON object of encrypted column name → base64 envelope. */
   readonly envelopes: string;
 }
 
@@ -173,7 +173,7 @@ export async function decryptOrSealRowValues(
     )
       throw error;
     // §5.11: every encrypted column is NULL; `_sync_sealed` keeps the
-    // envelopes as byte arrays for the reveal.
+    // envelopes as standard base64 strings for the reveal.
     return {
       values: values.map((value, i) =>
         table.columns[i]?.encrypted ? null : value,
@@ -184,15 +184,46 @@ export async function decryptOrSealRowValues(
           Object.fromEntries(
             table.columns.flatMap((column, i) => {
               const value = values[i];
-              return column.encrypted && value instanceof Uint8Array
-                ? [[column.name, [...value]]]
-                : [];
+              if (!column.encrypted || !(value instanceof Uint8Array))
+                return [];
+              let binary = '';
+              for (const byte of value) binary += String.fromCharCode(byte);
+              return [[column.name, btoa(binary)]];
             }),
           ),
         ),
       },
     };
   }
+}
+
+/** Reveal envelopes stored by this client or an earlier byte-array writer. */
+export async function decryptSealedRowValues(
+  config: Keyring | undefined,
+  table: CompiledClientTable,
+  envelopes: string,
+): Promise<RowValue[]> {
+  let values: RowValue[];
+  try {
+    const stored: Record<string, unknown> = JSON.parse(envelopes);
+    values = table.columns.map((column) => {
+      if (!column.encrypted || !Object.hasOwn(stored, column.name)) return null;
+      const value = stored[column.name];
+      if (typeof value === 'string')
+        return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+      if (
+        Array.isArray(value) &&
+        value.every(
+          (byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255,
+        )
+      )
+        return new Uint8Array(value);
+      throw new TypeError();
+    });
+  } catch {
+    throw localStateCorrupt('Invalid sealed envelope');
+  }
+  return decryptRowValues(config, table, values);
 }
 
 /**

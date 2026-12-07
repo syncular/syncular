@@ -13,12 +13,14 @@
  */
 import type { IrColumnType } from './ir';
 import { snakeToCamel, stringLiteral, typeName } from './naming';
+import { type AnalyzedQuery, type QueryColumn } from './query';
 import {
-  type AnalyzedQuery,
-  type QueryColumn,
-  type QuerySyqlPlanBind,
-  syqlInput,
-} from './query';
+  type SyqlEmitBind,
+  type SyqlEmitControl,
+  syqlEmitPlan,
+  syqlStatementIndex,
+  syqlDefaultSortProfile,
+} from './syql-emit-plan';
 
 const KOTLIN_TYPE: Readonly<Record<IrColumnType, string>> = {
   string: 'String',
@@ -87,57 +89,43 @@ function syqlKotlinType(type: IrColumnType, nullable: boolean): string {
   return `${KOTLIN_TYPE[type]}${nullable ? '?' : ''}`;
 }
 
-function syqlControlActive(query: AnalyzedQuery, name: string): string {
-  const input = syqlInput(query, name);
-  const access = snakeToCamel(input.langName);
-  if (input.kind === 'value' && input.default === false) return access;
-  if (input.kind === 'value' && input.nullable) {
+function syqlControlActive(control: SyqlEmitControl): string {
+  const access = snakeToCamel(control.name);
+  if (control.test === 'boolean') return access;
+  if (control.test === 'presence')
     return `${access} is SyncularQueryPresence.Present`;
-  }
-  if (input.kind === 'value' || input.kind === 'group') {
-    return `${access} != null`;
-  }
-  throw new Error(`${name} is not an activation control`);
+  return `${access} != null`;
 }
 
 function syqlNullablePresenceBind(type: IrColumnType, access: string): string {
   return `when (val presence = ${access}) { is SyncularQueryPresence.Present -> ${optionalParamValue(type, 'presence.value')}; SyncularQueryPresence.Absent -> JsonValue.Null }`;
 }
 
-function syqlBindExpr(query: AnalyzedQuery, bind: QuerySyqlPlanBind): string {
+function syqlBindExpr(bind: SyqlEmitBind): string {
   if (bind.kind === 'condition-active') {
     const active = bind.controls
-      .map((control) => syqlControlActive(query, control))
+      .map((control) => syqlControlActive(control))
       .join(' && ');
     return `JsonValue.of(${active})`;
   }
-  const input = syqlInput(query, bind.input);
+  const { input } = bind;
   const access = snakeToCamel(input.langName);
   if (bind.kind === 'limit')
     return `JsonValue.of(effective${typeName(access)}.toDouble())`;
   if (bind.kind === 'group-member') {
-    if (input.kind !== 'group') throw new Error('group bind/input mismatch');
-    const member = input.members.find(
-      (candidate) => candidate.name === bind.member,
-    );
-    if (member === undefined)
-      throw new Error(`unknown group member ${bind.member}`);
+    const { member } = bind;
     const memberName = snakeToCamel(member.langName);
     const present = member.nullable
       ? optionalParamValue(member.type, `value.${memberName}`)
       : paramValue(member.type, `value.${memberName}`);
     return `${access}?.let { value -> ${present} } ?: JsonValue.Null`;
   }
-  if (input.kind !== 'value') throw new Error('value bind/input mismatch');
-  if (input.default === false) return paramValue(input.type, access);
-  if (input.required) {
-    return input.nullable
-      ? optionalParamValue(input.type, access)
-      : paramValue(input.type, access);
-  }
-  return input.nullable
-    ? syqlNullablePresenceBind(input.type, access)
-    : optionalParamValue(input.type, access);
+  const { type } = bind.input;
+  if (bind.mode === 'boolean-default' || bind.mode === 'required')
+    return paramValue(type, access);
+  return bind.mode === 'presence'
+    ? syqlNullablePresenceBind(type, access)
+    : optionalParamValue(type, access);
 }
 
 function emitSyqlKotlinTypes(query: AnalyzedQuery): string[] {
@@ -170,9 +158,17 @@ function emitSyqlKotlinTypes(query: AnalyzedQuery): string[] {
   return lines;
 }
 
+function emitQueryRows(query: AnalyzedQuery, queryArguments: string): string[] {
+  const Row = `${typeName(query.name)}Row`;
+  return [
+    `            return client.query(${queryArguments}).map { row ->`,
+    `                ${Row}.fromRow(row) ?: throw SyncularException("client.query_result_decode_failed", "Invalid query result row", JsonValue.obj("query" to JsonValue.of(${quote(query.name)})))`,
+    '            }',
+  ];
+}
+
 function emitSyqlKotlinRunner(query: AnalyzedQuery): string[] {
-  const metadata = query.syql;
-  if (metadata === undefined) throw new Error('missing SYQL metadata');
+  const plan = syqlEmitPlan(query);
   const Row = `${typeName(query.name)}Row`;
   const lines: string[] = [];
   lines.push(
@@ -181,7 +177,7 @@ function emitSyqlKotlinRunner(query: AnalyzedQuery): string[] {
     `        /** Run the ${query.name} revision-1 SYQL query. */`,
   );
   const args = ['client: SyncularClient'];
-  for (const input of metadata.inputs) {
+  for (const input of plan.inputs) {
     const name = snakeToCamel(input.langName);
     if (input.kind === 'value') {
       const type = syqlKotlinType(input.type, input.nullable);
@@ -197,9 +193,7 @@ function emitSyqlKotlinRunner(query: AnalyzedQuery): string[] {
         `${name}: ${typeName(query.name)}${typeName(input.langName)}? = null`,
       );
     } else if (input.kind === 'sort') {
-      const defaultCase =
-        input.profiles.find((profile) => profile.name === input.defaultProfile)
-          ?.langName ?? input.defaultProfile;
+      const defaultCase = syqlDefaultSortProfile(input).langName;
       const type = `${typeName(query.name)}${typeName(input.langName)}`;
       args.push(`${name}: ${type} = ${type}.${snakeToCamel(defaultCase)}`);
     } else {
@@ -207,40 +201,34 @@ function emitSyqlKotlinRunner(query: AnalyzedQuery): string[] {
     }
   }
   lines.push(`        fun ${query.name}(${args.join(', ')}): List<${Row}> {`);
-  const page = metadata.inputs.find((input) => input.kind === 'limit');
-  if (page?.kind === 'limit') {
+  const page = plan.limit;
+  if (page !== undefined) {
     const name = snakeToCamel(page.langName);
     lines.push(
       `            val effective${typeName(name)} = ${name} ?: ${page.defaultSize}L`,
-      `            if (effective${typeName(name)} < 1L || effective${typeName(name)} > ${page.maxSize}L) {`,
+      `            if (effective${typeName(name)} < ${page.minSize}L || effective${typeName(name)} > ${page.maxSize}L) {`,
       `                throw SyncularQueryInputException("SYQL_RUNTIME_INVALID_LIMIT", ${quote(`${query.name}: invalid limit`)})`,
       '            }',
     );
   }
-  if (metadata.plan.backend === 'variants') {
+  if (plan.dispatch.usesMask) {
     lines.push('            var activationMask = 0');
-    metadata.plan.activationControls.forEach((control, index) => {
+    plan.dispatch.controls.forEach((control) => {
       lines.push(
-        `            if (${syqlControlActive(query, control)}) activationMask = activationMask or ${2 ** index}`,
+        `            if (${syqlControlActive(control)}) activationMask = activationMask or ${control.bit}`,
       );
     });
   }
-  const sort = metadata.inputs.find((input) => input.kind === 'sort');
-  const profileCount = sort?.kind === 'sort' ? sort.profiles.length : 1;
+  const sort = plan.sort;
   const sortIndex =
-    sort?.kind === 'sort' ? `${snakeToCamel(sort.langName)}.index` : '0';
-  const index =
-    metadata.plan.backend === 'variants'
-      ? `activationMask * ${profileCount} + ${sortIndex}`
-      : sortIndex;
+    sort !== undefined ? `${snakeToCamel(sort.langName)}.index` : '0';
+  const index = syqlStatementIndex(plan.dispatch, sortIndex, 'activationMask');
   lines.push(
     `            val statementIndex = ${index}`,
     '            val selected: Pair<String, List<JsonValue>> = when (statementIndex) {',
   );
-  metadata.plan.statements.forEach((statement, statementIndex) => {
-    const binds = statement.binds
-      .map((bind) => syqlBindExpr(query, bind))
-      .join(', ');
+  plan.statements.forEach((statement, statementIndex) => {
+    const binds = statement.binds.map((bind) => syqlBindExpr(bind)).join(', ');
     lines.push(
       `                ${statementIndex} -> Pair(${quote(statement.positionalSql)}, listOf(${binds}))`,
     );
@@ -248,7 +236,7 @@ function emitSyqlKotlinRunner(query: AnalyzedQuery): string[] {
   lines.push(
     '                else -> error("invalid generated SYQL statement index")',
     '            }',
-    `            return client.query(selected.first, selected.second).mapNotNull { ${Row}.fromRow(it) }`,
+    ...emitQueryRows(query, 'selected.first, selected.second'),
     '        }',
   );
   return lines;
@@ -267,12 +255,18 @@ function emitDataClass(query: AnalyzedQuery): string[] {
   }
   lines.push(') {');
   lines.push('    companion object {');
-  lines.push(`        fun fromRow(row: JsonValue): ${Row}? {`);
+  lines.push(
+    `        fun fromRow(row: JsonValue): ${Row}? {`,
+    '            if (row !is JsonValue.Obj) return null',
+  );
   for (const column of query.columns) {
     const name = snakeToCamel(column.langName);
     const accessor = rowAccessor(column);
     if (column.nullable) {
-      lines.push(`            val ${name} = ${accessor}`);
+      lines.push(
+        `            val ${name} = ${accessor}`,
+        `            if (${name} == null && row[${quote(column.langName)}]?.let { it != JsonValue.Null } == true) return null`,
+      );
     } else {
       lines.push(`            val ${name} = ${accessor} ?: return null`);
     }
@@ -316,14 +310,13 @@ function emitRunner(query: AnalyzedQuery): string[] {
       })
       .join(', ');
     lines.push(`            val params = listOf(${binds})`);
-    lines.push(
-      `            return client.query(${sqlRef}, params).mapNotNull { ${Row}.fromRow(it) }`,
-    );
-  } else {
-    lines.push(
-      `            return client.query(${sqlRef}).mapNotNull { ${Row}.fromRow(it) }`,
-    );
   }
+  lines.push(
+    ...emitQueryRows(
+      query,
+      query.params.length > 0 ? `${sqlRef}, params` : sqlRef,
+    ),
+  );
   lines.push('        }');
   return lines;
 }
@@ -350,6 +343,7 @@ export function emitQueriesKotlinModule(
       '',
       'import dev.syncular.JsonValue',
       'import dev.syncular.SyncularClient',
+      ...(queries.length > 0 ? ['import dev.syncular.SyncularException'] : []),
     ].join('\n'),
   );
 
@@ -383,7 +377,7 @@ export function emitQueriesKotlinModule(
       '    val hex = value?.get("\\$bytes")?.string ?: return null',
       '    if (hex.length % 2 != 0) return null',
       '    return ByteArray(hex.length / 2) { i ->',
-      '        hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()',
+      '        hex.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: return null',
       '    }',
       '}',
       '',

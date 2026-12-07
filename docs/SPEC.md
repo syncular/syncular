@@ -5266,6 +5266,11 @@ not hold lands **sealed** and the round continues:
 - `client.decrypt_failed` still fails the round: a wrong key or a malformed
   envelope is never sealed.
 
+The TypeScript client stores `_sync_sealed` as a JSON object whose keys
+are encrypted column names and whose values are standard base64 envelopes.
+Reveal also accepts the numeric byte arrays written by earlier TypeScript
+clients. The retained base uses the same local encoding.
+
 The client **reveals** sealed rows when `activateSecurity()` installs a
 keyring, when `addEncryptionKeys()` extends it, and at the start of every sync
 round: each sealed row whose envelope

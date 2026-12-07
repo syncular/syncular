@@ -22,6 +22,7 @@ import { BunClientDatabase } from '../src/bun-database';
 import {
   decryptOrSealRowValues,
   decryptRowValues,
+  decryptSealedRowValues,
   encryptRowValues,
   installKeys,
 } from '../src/encryption';
@@ -689,6 +690,40 @@ test('atomic plain-column patches apply locally with locked keys and omit encryp
 });
 
 describe('§5.11 sealed apply', () => {
+  test('base64 and legacy byte arrays reveal the same sealed row', async () => {
+    const table = compileClientSchema(CLIENT_SCHEMA).tables.get('secrets')!;
+    const keyring = installKeys(GOOD);
+    const plain = ['s1', 'p1', 'secret', 42];
+    const ciphertext = await encryptRowValues<RowValue>(keyring, table, plain);
+    const { sealed, values } = await decryptOrSealRowValues(
+      installKeys({ keys: {} }),
+      table,
+      ciphertext,
+    );
+    expect(values).toEqual(['s1', 'p1', null, null]);
+    expect(sealed?.keyId).toBe('secrets');
+    const stored: Record<string, string> = JSON.parse(sealed!.envelopes);
+    const [, , note, amount] = ciphertext;
+    if (!(note instanceof Uint8Array) || !(amount instanceof Uint8Array))
+      throw new Error('test row did not encrypt both columns');
+    expect(stored).toEqual({
+      note: Buffer.from(note).toString('base64'),
+      amount: Buffer.from(amount).toString('base64'),
+    });
+    const legacy = JSON.stringify(
+      Object.fromEntries(
+        Object.entries(stored).map(([name, value]) => [
+          name,
+          [...Buffer.from(value, 'base64')],
+        ]),
+      ),
+    );
+    for (const envelopes of [sealed!.envelopes, legacy]) {
+      const revealed = await decryptSealedRowValues(keyring, table, envelopes);
+      expect(revealed.slice(2)).toEqual(plain.slice(2));
+    }
+  });
+
   test('a missing key seals the row, the round completes, and the key reveals it', async () => {
     const server = makeServer(SERVER_SCHEMA);
     server.allowed['actor-1'] = { project_id: ['p1'] };

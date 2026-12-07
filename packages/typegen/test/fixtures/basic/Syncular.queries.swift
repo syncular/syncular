@@ -43,7 +43,9 @@ public struct BooleanResultsRow: Sendable, Equatable {
         self.id = id
         guard let isDone = SyncularSchemaRow.bool(row["isDone"]) else { return nil }
         self.isDone = isDone
-        self.maybeDone = SyncularSchemaRow.bool(row["maybeDone"])
+        let maybeDone = SyncularSchemaRow.bool(row["maybeDone"])
+        if maybeDone == nil, let value = row["maybeDone"], value != .null { return nil }
+        self.maybeDone = maybeDone
     }
 }
 
@@ -55,7 +57,9 @@ public struct FindDocByOrgRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.body = row["body"]?.stringValue
+        let body = row["body"]?.stringValue
+        if body == nil, let value = row["body"], value != .null { return nil }
+        self.body = body
     }
 }
 
@@ -69,9 +73,15 @@ public struct DocValueTypesRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.attachment = SyncularSchemaRow.bytes(row["attachment"])
-        self.bodyDoc = SyncularSchemaRow.bytes(row["bodyDoc"])
-        self.remoteBlob = row["remoteBlob"]?.stringValue
+        let attachment = SyncularSchemaRow.bytes(row["attachment"])
+        if attachment == nil, let value = row["attachment"], value != .null { return nil }
+        self.attachment = attachment
+        let bodyDoc = SyncularSchemaRow.bytes(row["bodyDoc"])
+        if bodyDoc == nil, let value = row["bodyDoc"], value != .null { return nil }
+        self.bodyDoc = bodyDoc
+        let remoteBlob = row["remoteBlob"]?.stringValue
+        if remoteBlob == nil, let value = row["remoteBlob"], value != .null { return nil }
+        self.remoteBlob = remoteBlob
     }
 }
 
@@ -84,7 +94,9 @@ public struct DocWithBodyRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let docId = row["docId"]?.stringValue else { return nil }
         self.docId = docId
-        self.body = row["body"]?.stringValue
+        let body = row["body"]?.stringValue
+        if body == nil, let value = row["body"], value != .null { return nil }
+        self.body = body
         guard let taskTitle = row["taskTitle"]?.stringValue else { return nil }
         self.taskTitle = taskTitle
     }
@@ -98,7 +110,9 @@ public struct DocsInProjectRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.body = row["body"]?.stringValue
+        let body = row["body"]?.stringValue
+        if body == nil, let value = row["body"], value != .null { return nil }
+        self.body = body
     }
 }
 
@@ -130,8 +144,12 @@ public struct ListProjectTasksRow: Sendable, Equatable {
         self.title = title
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        self.priority = row["priority"]?.numberValue.map(Int.init)
-        self.estimate = row["estimate"]?.numberValue
+        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        if priority == nil, let value = row["priority"], value != .null { return nil }
+        self.priority = priority
+        let estimate = row["estimate"]?.numberValue
+        if estimate == nil, let value = row["estimate"], value != .null { return nil }
+        self.estimate = estimate
     }
 }
 
@@ -146,7 +164,9 @@ public struct OuterJoinValuesRow: Sendable, Equatable {
         self.taskId = taskId
         guard let title = row["title"]?.stringValue else { return nil }
         self.title = title
-        self.docBody = row["docBody"]?.stringValue
+        let docBody = row["docBody"]?.stringValue
+        if docBody == nil, let value = row["docBody"], value != .null { return nil }
+        self.docBody = docBody
     }
 }
 
@@ -158,7 +178,9 @@ public struct ProjectDocCountRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let projectId = row["projectId"]?.stringValue else { return nil }
         self.projectId = projectId
-        self.docCount = row["docCount"]?.numberValue.map(Int.init)
+        let docCount = row["docCount"]?.numberValue.flatMap { Int(exactly: $0) }
+        if docCount == nil, let value = row["docCount"], value != .null { return nil }
+        self.docCount = docCount
     }
 }
 
@@ -173,7 +195,9 @@ public struct ReportingTasksByPriorityRow: Sendable, Equatable {
         self.id = id
         guard let title = row["title"]?.stringValue else { return nil }
         self.title = title
-        self.priority = row["priority"]?.numberValue.map(Int.init)
+        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        if priority == nil, let value = row["priority"], value != .null { return nil }
+        self.priority = priority
     }
 }
 
@@ -204,7 +228,9 @@ public struct ReportDocScoresRow: Sendable, Equatable {
         self.id = id
         guard let orgId = row["orgId"]?.stringValue else { return nil }
         self.orgId = orgId
-        self.score = row["score"]?.numberValue
+        let score = row["score"]?.numberValue
+        if score == nil, let value = row["score"], value != .null { return nil }
+        self.score = score
     }
 }
 
@@ -234,9 +260,15 @@ public struct TaskValueTypesRow: Sendable, Equatable {
         self.id = id
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        self.priority = row["priority"]?.numberValue.map(Int.init)
-        self.estimate = row["estimate"]?.numberValue
-        self.meta = row["meta"]?.stringValue
+        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        if priority == nil, let value = row["priority"], value != .null { return nil }
+        self.priority = priority
+        let estimate = row["estimate"]?.numberValue
+        if estimate == nil, let value = row["estimate"], value != .null { return nil }
+        self.estimate = estimate
+        let meta = row["meta"]?.stringValue
+        if meta == nil, let value = row["meta"], value != .null { return nil }
+        self.meta = meta
     }
 }
 
@@ -293,7 +325,9 @@ public struct FacilityDocsRow: Sendable, Equatable {
         self.orgId = orgId
         guard let projectId = row["projectId"]?.stringValue else { return nil }
         self.projectId = projectId
-        self.body = row["body"]?.stringValue
+        let body = row["body"]?.stringValue
+        if body == nil, let value = row["body"], value != .null { return nil }
+        self.body = body
     }
 }
 
@@ -308,7 +342,9 @@ public struct JoinedSyncCoverageRow: Sendable, Equatable {
         self.taskId = taskId
         guard let docId = row["docId"]?.stringValue else { return nil }
         self.docId = docId
-        self.body = row["body"]?.stringValue
+        let body = row["body"]?.stringValue
+        if body == nil, let value = row["body"], value != .null { return nil }
+        self.body = body
     }
 }
 
@@ -336,7 +372,9 @@ public struct TaskMetaFilterRow: Sendable, Equatable {
     public init?(row: [String: JSONValue]) {
         guard let id = row["id"]?.stringValue else { return nil }
         self.id = id
-        self.meta = row["meta"]?.stringValue
+        let meta = row["meta"]?.stringValue
+        if meta == nil, let value = row["meta"], value != .null { return nil }
+        self.meta = meta
     }
 }
 
@@ -364,8 +402,12 @@ public struct SearchTasksRow: Sendable, Equatable {
         self.title = title
         guard let done = SyncularSchemaRow.bool(row["done"]) else { return nil }
         self.done = done
-        self.priority = row["priority"]?.numberValue.map(Int.init)
-        self.estimatedAt = row["estimatedAt"]?.numberValue.map(Int.init)
+        let priority = row["priority"]?.numberValue.flatMap { Int(exactly: $0) }
+        if priority == nil, let value = row["priority"], value != .null { return nil }
+        self.priority = priority
+        let estimatedAt = row["estimatedAt"]?.numberValue.flatMap { Int(exactly: $0) }
+        if estimatedAt == nil, let value = row["estimatedAt"], value != .null { return nil }
+        self.estimatedAt = estimatedAt
     }
 }
 
@@ -389,7 +431,9 @@ public struct TaskEstimateRangeRow: Sendable, Equatable {
         self.id = id
         guard let title = row["title"]?.stringValue else { return nil }
         self.title = title
-        self.estimate = row["estimate"]?.numberValue
+        let estimate = row["estimate"]?.numberValue
+        if estimate == nil, let value = row["estimate"], value != .null { return nil }
+        self.estimate = estimate
     }
 }
 
@@ -400,9 +444,12 @@ public enum BasicSchemaQueries {
 
     /// Run the booleanResults named query (SELECT-only).
     public static func booleanResults(client: SyncularClient) throws -> [BooleanResultsRow] {
-        return try client.query(booleanResultsSql).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return BooleanResultsRow(row: fields)
+        return try client.query(booleanResultsSql).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = BooleanResultsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("booleanResults")]))
+            }
+            return decoded
         }
     }
 
@@ -412,9 +459,12 @@ public enum BasicSchemaQueries {
     /// Run the findDocByOrg named query (SELECT-only).
     public static func findDocByOrg(client: SyncularClient, orgId: String) throws -> [FindDocByOrgRow] {
         let params: [JSONValue] = [.string(orgId)]
-        return try client.query(findDocByOrgSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return FindDocByOrgRow(row: fields)
+        return try client.query(findDocByOrgSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = FindDocByOrgRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("findDocByOrg")]))
+            }
+            return decoded
         }
     }
 
@@ -424,9 +474,12 @@ public enum BasicSchemaQueries {
     /// Run the docValueTypes named query (SELECT-only).
     public static func docValueTypes(client: SyncularClient, id: String) throws -> [DocValueTypesRow] {
         let params: [JSONValue] = [.string(id)]
-        return try client.query(docValueTypesSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return DocValueTypesRow(row: fields)
+        return try client.query(docValueTypesSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = DocValueTypesRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("docValueTypes")]))
+            }
+            return decoded
         }
     }
 
@@ -436,9 +489,12 @@ public enum BasicSchemaQueries {
     /// Run the docWithBody named query (SELECT-only).
     public static func docWithBody(client: SyncularClient, orgId: String) throws -> [DocWithBodyRow] {
         let params: [JSONValue] = [.string(orgId)]
-        return try client.query(docWithBodySql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return DocWithBodyRow(row: fields)
+        return try client.query(docWithBodySql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = DocWithBodyRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("docWithBody")]))
+            }
+            return decoded
         }
     }
 
@@ -448,9 +504,12 @@ public enum BasicSchemaQueries {
     /// Run the docsInProject named query (SELECT-only).
     public static func docsInProject(client: SyncularClient, orgId: String, projectId: String) throws -> [DocsInProjectRow] {
         let params: [JSONValue] = [.string(orgId), .string(projectId)]
-        return try client.query(docsInProjectSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return DocsInProjectRow(row: fields)
+        return try client.query(docsInProjectSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = DocsInProjectRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("docsInProject")]))
+            }
+            return decoded
         }
     }
 
@@ -460,9 +519,12 @@ public enum BasicSchemaQueries {
     /// Run the hostBoolean named query (SELECT-only).
     public static func hostBoolean(client: SyncularClient, projectId: String) throws -> [HostBooleanRow] {
         let params: [JSONValue] = [.string(projectId)]
-        return try client.query(hostBooleanSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return HostBooleanRow(row: fields)
+        return try client.query(hostBooleanSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = HostBooleanRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("hostBoolean")]))
+            }
+            return decoded
         }
     }
 
@@ -472,9 +534,12 @@ public enum BasicSchemaQueries {
     /// Run the listProjectTasks named query (SELECT-only).
     public static func listProjectTasks(client: SyncularClient, projectId: String) throws -> [ListProjectTasksRow] {
         let params: [JSONValue] = [.string(projectId)]
-        return try client.query(listProjectTasksSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ListProjectTasksRow(row: fields)
+        return try client.query(listProjectTasksSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ListProjectTasksRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("listProjectTasks")]))
+            }
+            return decoded
         }
     }
 
@@ -484,9 +549,12 @@ public enum BasicSchemaQueries {
     /// Run the outerJoinValues named query (SELECT-only).
     public static func outerJoinValues(client: SyncularClient, taskId: String) throws -> [OuterJoinValuesRow] {
         let params: [JSONValue] = [.string(taskId)]
-        return try client.query(outerJoinValuesSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return OuterJoinValuesRow(row: fields)
+        return try client.query(outerJoinValuesSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = OuterJoinValuesRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("outerJoinValues")]))
+            }
+            return decoded
         }
     }
 
@@ -495,9 +563,12 @@ public enum BasicSchemaQueries {
 
     /// Run the projectDocCount named query (SELECT-only).
     public static func projectDocCount(client: SyncularClient) throws -> [ProjectDocCountRow] {
-        return try client.query(projectDocCountSql).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ProjectDocCountRow(row: fields)
+        return try client.query(projectDocCountSql).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ProjectDocCountRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("projectDocCount")]))
+            }
+            return decoded
         }
     }
 
@@ -507,9 +578,12 @@ public enum BasicSchemaQueries {
     /// Run the reportingTasksByPriority named query (SELECT-only).
     public static func reportingTasksByPriority(client: SyncularClient, priority: Int) throws -> [ReportingTasksByPriorityRow] {
         let params: [JSONValue] = [.number(Double(priority))]
-        return try client.query(reportingTasksByPrioritySql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ReportingTasksByPriorityRow(row: fields)
+        return try client.query(reportingTasksByPrioritySql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ReportingTasksByPriorityRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("reportingTasksByPriority")]))
+            }
+            return decoded
         }
     }
 
@@ -519,9 +593,12 @@ public enum BasicSchemaQueries {
     /// Run the reportOpenTasks named query (SELECT-only).
     public static func reportOpenTasks(client: SyncularClient, projectId: String) throws -> [ReportOpenTasksRow] {
         let params: [JSONValue] = [.string(projectId)]
-        return try client.query(reportOpenTasksSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ReportOpenTasksRow(row: fields)
+        return try client.query(reportOpenTasksSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ReportOpenTasksRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("reportOpenTasks")]))
+            }
+            return decoded
         }
     }
 
@@ -531,9 +608,12 @@ public enum BasicSchemaQueries {
     /// Run the reportDocScores named query (SELECT-only).
     public static func reportDocScores(client: SyncularClient, minScore: Double) throws -> [ReportDocScoresRow] {
         let params: [JSONValue] = [.number(Double(minScore))]
-        return try client.query(reportDocScoresSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return ReportDocScoresRow(row: fields)
+        return try client.query(reportDocScoresSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = ReportDocScoresRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("reportDocScores")]))
+            }
+            return decoded
         }
     }
 
@@ -542,9 +622,12 @@ public enum BasicSchemaQueries {
 
     /// Run the taskTitles named query (SELECT-only).
     public static func taskTitles(client: SyncularClient) throws -> [TaskTitlesRow] {
-        return try client.query(taskTitlesSql).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskTitlesRow(row: fields)
+        return try client.query(taskTitlesSql).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskTitlesRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskTitles")]))
+            }
+            return decoded
         }
     }
 
@@ -554,9 +637,12 @@ public enum BasicSchemaQueries {
     /// Run the taskValueTypes named query (SELECT-only).
     public static func taskValueTypes(client: SyncularClient, id: String) throws -> [TaskValueTypesRow] {
         let params: [JSONValue] = [.string(id)]
-        return try client.query(taskValueTypesSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskValueTypesRow(row: fields)
+        return try client.query(taskValueTypesSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskValueTypesRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskValueTypes")]))
+            }
+            return decoded
         }
     }
 
@@ -566,9 +652,12 @@ public enum BasicSchemaQueries {
     /// Run the tasksInProjects named query (SELECT-only).
     public static func tasksInProjects(client: SyncularClient, first: String, second: String) throws -> [TasksInProjectsRow] {
         let params: [JSONValue] = [.string(first), .string(second)]
-        return try client.query(tasksInProjectsSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TasksInProjectsRow(row: fields)
+        return try client.query(tasksInProjectsSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TasksInProjectsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("tasksInProjects")]))
+            }
+            return decoded
         }
     }
 
@@ -578,9 +667,12 @@ public enum BasicSchemaQueries {
     /// Run the tasksSince named query (SELECT-only).
     public static func tasksSince(client: SyncularClient, sinceMs: Int) throws -> [TasksSinceRow] {
         let params: [JSONValue] = [.number(Double(sinceMs))]
-        return try client.query(tasksSinceSql, params: params).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TasksSinceRow(row: fields)
+        return try client.query(tasksSinceSql, params: params).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TasksSinceRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("tasksSince")]))
+            }
+            return decoded
         }
     }
 
@@ -588,16 +680,19 @@ public enum BasicSchemaQueries {
 
     /// Run the taskRevisions revision-1 SYQL query.
     public static func taskRevisions(client: SyncularClient, projectId: String, orgId: String, revisionProjectId: String) throws -> [TaskRevisionsRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select t.id AS \"taskId\", r.id AS \"revisionId\" from tasks as t join doc_revisions as r on r.doc_id = t.id where t.project_id = ? and r.org_id = ? and r.project_id = ? order by t.id, r.id", [.string(projectId), .string(orgId), .string(revisionProjectId)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskRevisionsRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskRevisionsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskRevisions")]))
+            }
+            return decoded
         }
     }
 
@@ -605,16 +700,19 @@ public enum BasicSchemaQueries {
 
     /// Run the facilityDocs revision-1 SYQL query.
     public static func facilityDocs(client: SyncularClient, orgId: String) throws -> [FacilityDocsRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select docs.id, docs.org_id AS \"orgId\", docs.project_id AS \"projectId\", docs.body from docs where docs.org_id = ? order by docs.id", [.string(orgId)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return FacilityDocsRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = FacilityDocsRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("facilityDocs")]))
+            }
+            return decoded
         }
     }
 
@@ -622,16 +720,19 @@ public enum BasicSchemaQueries {
 
     /// Run the joinedSyncCoverage revision-1 SYQL query.
     public static func joinedSyncCoverage(client: SyncularClient, orgId: String, projectId: String) throws -> [JoinedSyncCoverageRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select t.id AS \"taskId\", d.id AS \"docId\", d.body from tasks as t join docs as d on d.project_id = t.project_id where t.project_id = ? and d.org_id = ? order by t.id, d.id", [.string(projectId), .string(orgId)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return JoinedSyncCoverageRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = JoinedSyncCoverageRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("joinedSyncCoverage")]))
+            }
+            return decoded
         }
     }
 
@@ -639,16 +740,19 @@ public enum BasicSchemaQueries {
 
     /// Run the taskPriorityPeers revision-1 SYQL query.
     public static func taskPriorityPeers(client: SyncularClient, projectId: String) throws -> [TaskPriorityPeersRow] {
-        var activationMask = 0
+        let activationMask = 0
         let statementIndex = activationMask * 1 + 0
         let selected: (String, [JSONValue])
         switch statementIndex {
         case 0: selected = ("select a.id AS \"taskId\", b.id AS \"peerId\", b.title from tasks as a join tasks as b on b.priority = a.priority and b.id <> a.id where a.project_id = ?1 and b.project_id = ?1 order by a.id, b.id", [.string(projectId)])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskPriorityPeersRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskPriorityPeersRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskPriorityPeers")]))
+            }
+            return decoded
         }
     }
 
@@ -665,9 +769,12 @@ public enum BasicSchemaQueries {
         case 1: selected = ("select id, meta from tasks where tasks.project_id = ? and ( meta is ?) order by id", [.string(projectId), { () -> JSONValue in switch meta { case .absent: return .null; case .present(let value): return value.map { JSONValue.string($0) } ?? .null } }()])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskMetaFilterRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskMetaFilterRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskMetaFilter")]))
+            }
+            return decoded
         }
     }
 
@@ -690,9 +797,12 @@ public enum BasicSchemaQueries {
         case 5: selected = ("select id, title, done, priority, estimated_at AS \"estimatedAt\" from tasks where tasks.project_id = ? and case when ? = 0 then 1 else ( ( title like '%' || ? || '%' )) end and case when ? = 0 then 1 else ( priority >= ?) end and case when ? = 0 then 1 else ( done = 0 ) end order by title desc, id desc limit min(coalesce(?, 50), 200)", [.string(projectId), .bool(needle != nil), needle.map { JSONValue.string($0) } ?? .null, .bool(minPriority != nil), minPriority.map { JSONValue.number(Double($0)) } ?? .null, .bool(openOnly), .number(Double(effectivePageSize))])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return SearchTasksRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = SearchTasksRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("searchTasks")]))
+            }
+            return decoded
         }
     }
 
@@ -709,9 +819,12 @@ public enum BasicSchemaQueries {
         case 1: selected = ("select id, title, estimate from tasks where tasks.project_id = ? and ( estimated_at between ? and ?)", [.string(projectId), range.map { value in .number(Double(value.start)) } ?? .null, range.map { value in .number(Double(value.end)) } ?? .null])
         default: preconditionFailure("invalid generated SYQL statement index")
         }
-        return try client.query(selected.0, params: selected.1).compactMap { row in
-            guard case let .object(fields) = row else { return nil }
-            return TaskEstimateRangeRow(row: fields)
+        return try client.query(selected.0, params: selected.1).map { row in
+            guard case let .object(fields) = row,
+                  let decoded = TaskEstimateRangeRow(row: fields) else {
+                throw SyncularError(code: "client.query_result_decode_failed", message: "Invalid query result row", details: .object(["query": .string("taskEstimateRange")]))
+            }
+            return decoded
         }
     }
 }
