@@ -28,8 +28,7 @@ function step<T>(worker: Worker, t: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const listener = (event: MessageEvent) => {
       const data = event.data as
-        | { t: 'report'; value: T }
-        | { t: 'error'; message: string };
+        { t: 'report'; value: T } | { t: 'error'; message: string };
       worker.removeEventListener('message', listener);
       if (data.t === 'report') resolve(data.value);
       else reject(new Error(data.message));

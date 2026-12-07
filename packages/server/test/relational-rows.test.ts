@@ -242,9 +242,7 @@ describe('partition-scoped declared unique indexes', () => {
 describe('same-version schema readiness', () => {
   type Backend = 'sqlite' | 'postgres' | 'd1';
   type AnyStorage =
-    | SqliteServerStorage
-    | PostgresServerStorage
-    | D1ServerStorage;
+    SqliteServerStorage | PostgresServerStorage | D1ServerStorage;
 
   /** D1 upgrades run through the resumable step API. */
   async function ensure(storage: AnyStorage, schema: ServerSchema) {

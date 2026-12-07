@@ -102,8 +102,7 @@ export type PreviousVersionReason =
 
 /** Refusals that ARE durable, because no container is written for them. */
 type PreviousVersionRefusalReason =
-  | 'no-previous-descriptor'
-  | 'capture-exceeded-budget';
+  'no-previous-descriptor' | 'capture-exceeded-budget';
 
 interface LocalSchemaDescriptorColumn {
   readonly name: string;
@@ -209,9 +208,7 @@ interface PreviousVersionAuditEntry {
   readonly commitId: string;
   readonly table: string;
   readonly reason:
-    | 'unknown-table'
-    | 'unknown-column'
-    | 'missing-required-column';
+    'unknown-table' | 'unknown-column' | 'missing-required-column';
   /** The offending column; present for every reason except `unknown-table`. */
   readonly column?: string;
 }

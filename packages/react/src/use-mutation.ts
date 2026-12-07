@@ -48,8 +48,7 @@ export function useMutation<Row, Insert, Update, Id>(
 ): UseTableMutationResult<Insert, Update, Id>;
 export function useMutation<Row, Insert, Update, Id>(
   tableOrOptions?:
-    | SyncTableDescriptor<Row, Insert, Update, Id>
-    | UseMutationOptions,
+    SyncTableDescriptor<Row, Insert, Update, Id> | UseMutationOptions,
   maybeOptions?: UseMutationOptions,
 ): UseMutationResult | UseTableMutationResult<Insert, Update, Id> {
   const client = useSyncClient();

@@ -53,8 +53,7 @@ export interface SyqlLogicalBind {
 }
 
 export type SyqlSqlPart =
-  | { readonly kind: 'text'; readonly text: string }
-  | SyqlLogicalBind;
+  { readonly kind: 'text'; readonly text: string } | SyqlLogicalBind;
 
 export interface SyqlLogicalSqlNode {
   readonly kind: 'sql';
@@ -79,9 +78,7 @@ export interface SyqlLogicalWhenNode {
 }
 
 export type SyqlLogicalTemplateNode =
-  | SyqlLogicalSqlNode
-  | SyqlLogicalPredicateNode
-  | SyqlLogicalWhenNode;
+  SyqlLogicalSqlNode | SyqlLogicalPredicateNode | SyqlLogicalWhenNode;
 
 export interface SyqlLogicalInput {
   readonly parameter: SyqlQueryParameter;

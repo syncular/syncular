@@ -1015,12 +1015,7 @@ export interface ScopeActivityQuery {
 
 /** A registered SELECT executed against the authoritative row projection. */
 export type AuthoritativeQueryValue =
-  | string
-  | number
-  | bigint
-  | boolean
-  | Uint8Array
-  | null;
+  string | number | bigint | boolean | Uint8Array | null;
 
 export interface AuthoritativeQueryRequest {
   /** Generated, positional SQLite-family SQL. It never comes from the request. */

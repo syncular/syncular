@@ -577,10 +577,7 @@ export type SecurityLifecycle = 'preflight' | 'active';
 /** SPEC §8.8: `pull` syncs down and sends no commit; `through` also pushes
  * the outbox up to and including one pending commit. */
 export type TransportGate =
-  | 'closed'
-  | 'pull'
-  | 'open'
-  | { readonly through: string };
+  'closed' | 'pull' | 'open' | { readonly through: string };
 
 /** Stable client-local error while protected operations are preflight-gated. */
 /** Shared by the direct client and the native bridge. */
@@ -5125,9 +5122,10 @@ export class SyncClient {
         ...(logEpoch === undefined ? [{ type: 'ADOPT_EPOCH' as const }] : []),
         pull,
         ...(travels
-          ? registered.map(
-              (unit): RequestFrame => ({ type: 'UNIT', scopes: unit.scopes }),
-            )
+          ? registered.map((unit): RequestFrame => ({
+              type: 'UNIT',
+              scopes: unit.scopes,
+            }))
           : []),
         // §4.3: one PROGRESS per catching-up unit, in registration order.
         ...registered.flatMap((unit): RequestFrame[] =>

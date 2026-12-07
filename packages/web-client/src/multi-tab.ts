@@ -237,11 +237,7 @@ interface EventMessage<E> {
 }
 
 export type MultiTabMessage<E = SyncWorkerEvent> =
-  | HelloMessage
-  | ReqMessage
-  | AnnounceMessage
-  | ResMessage
-  | EventMessage<E>;
+  HelloMessage | ReqMessage | AnnounceMessage | ResMessage | EventMessage<E>;
 
 /**
  * The tiny cross-tab channel surface we depend on — the DOM `BroadcastChannel`
@@ -1087,11 +1083,7 @@ export type LeaderUnreachableEvent =
        * tab closed first.
        */
       readonly outcome:
-        | 'rebound'
-        | 'promoted'
-        | 'taken-over'
-        | 'incompatible'
-        | 'closed';
+        'rebound' | 'promoted' | 'taken-over' | 'incompatible' | 'closed';
     };
 
 /** Time source and timer seam; tests inject a manual clock. */
@@ -1203,8 +1195,7 @@ export async function createTabCoordinator<E>(
     reason: 'leader-announcement',
   };
   let leading:
-    | { leader: TabLeader; lease: LeaderLease; end(): void }
-    | undefined;
+    { leader: TabLeader; lease: LeaderLease; end(): void } | undefined;
   let follower: FollowerLink<E> | undefined;
   let closed = false;
   let closing: Promise<void> | undefined;

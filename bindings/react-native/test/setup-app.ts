@@ -87,8 +87,7 @@ mock.module('react-native', () => ({
       item: unknown;
     }) => React.ReactElement;
     const keyExtractor = props.keyExtractor as
-      | ((item: unknown, i: number) => string)
-      | undefined;
+      ((item: unknown, i: number) => string) | undefined;
     return React.createElement(
       'ul',
       {},

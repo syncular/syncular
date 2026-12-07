@@ -137,8 +137,7 @@ class FakeReactiveClient implements ReactiveQueryClient {
   }
 
   commitOutcomes():
-    | readonly CommitOutcome[]
-    | Promise<readonly CommitOutcome[]> {
+    readonly CommitOutcome[] | Promise<readonly CommitOutcome[]> {
     this.outcomeCalls += 1;
     return [];
   }

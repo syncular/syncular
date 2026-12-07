@@ -1,11 +1,6 @@
 /** Values accepted by the synchronous SQLite adapters. */
 export type SqliteValue =
-  | string
-  | number
-  | bigint
-  | boolean
-  | Uint8Array
-  | null;
+  string | number | bigint | boolean | Uint8Array | null;
 
 /** Result of a SQLite statement that does not return rows. */
 export interface SqliteRunResult {

@@ -17,13 +17,7 @@ import { parseJsonDocument } from './json-document';
 
 /** The pre-flip application type of an encrypted column (SPEC.md §5.11). */
 export type DeclaredType =
-  | 'string'
-  | 'integer'
-  | 'float'
-  | 'boolean'
-  | 'json'
-  | 'blob_ref'
-  | 'bytes';
+  'string' | 'integer' | 'float' | 'boolean' | 'json' | 'blob_ref' | 'bytes';
 
 /** A non-null row value, per the declared type. `crdt` is never encrypted. */
 export type PlainValue = string | number | boolean | Uint8Array;
@@ -51,8 +45,7 @@ export class DecryptError extends Error {
   readonly code: 'client.decrypt_failed' | 'client.encryption_key_missing';
   readonly retryable = false;
   readonly details:
-    | { readonly table?: string | undefined; readonly keyId: string }
-    | undefined;
+    { readonly table?: string | undefined; readonly keyId: string } | undefined;
 
   constructor(
     message: string,

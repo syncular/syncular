@@ -14,8 +14,7 @@ export type StoredScopes = Record<string, string>;
 
 /** Outcome of resolving the host's allowed scopes once per request (§3.4). */
 export type ResolvedScopes =
-  | { readonly ok: true; readonly allowed: ScopeMap }
-  | { readonly ok: false };
+  { readonly ok: true; readonly allowed: ScopeMap } | { readonly ok: false };
 
 export type EffectiveOutcome =
   | { readonly status: 'active'; readonly effective: ScopeMap }

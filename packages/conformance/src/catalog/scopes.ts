@@ -25,23 +25,21 @@ const ALTERNATIVE_WRITE_SCHEMA: DriverSchema = {
   version: 1,
   tables: [
     FIXTURE_SCHEMA.tables[0]!,
-    ...['calendars', 'theatres'].map(
-      (name): DriverTable => ({
-        name,
-        columns: [
-          { name: 'id', type: 'string', nullable: false },
-          { name: 'org_id', type: 'string', nullable: false },
-          { name: 'project_id', type: 'string', nullable: false },
-          { name: 'body', type: 'string', nullable: false },
-        ],
-        primaryKey: 'id',
-        scopes: [
-          { pattern: 'org:{org_id}' },
-          { pattern: 'project:{projectId}', column: 'project_id' },
-        ],
-        writeScopeVariables: ['org_id'],
-      }),
-    ),
+    ...['calendars', 'theatres'].map((name): DriverTable => ({
+      name,
+      columns: [
+        { name: 'id', type: 'string', nullable: false },
+        { name: 'org_id', type: 'string', nullable: false },
+        { name: 'project_id', type: 'string', nullable: false },
+        { name: 'body', type: 'string', nullable: false },
+      ],
+      primaryKey: 'id',
+      scopes: [
+        { pattern: 'org:{org_id}' },
+        { pattern: 'project:{projectId}', column: 'project_id' },
+      ],
+      writeScopeVariables: ['org_id'],
+    })),
   ],
 };
 

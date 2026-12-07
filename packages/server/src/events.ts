@@ -36,12 +36,7 @@ export interface RequestHandledEvent {
    * `error` — in-band ERROR frame (§1.6) or a thrown host failure.
    */
   readonly outcome:
-    | 'ok'
-    | 'schema_floor'
-    | 'epoch_acquired'
-    | 'reset'
-    | 'rejected'
-    | 'error';
+    'ok' | 'schema_floor' | 'epoch_acquired' | 'reset' | 'rejected' | 'error';
   /** The REQ_HEADER clientId; absent when the request failed to decode. */
   readonly clientId?: string;
   /** §10.2 code for `rejected`/`error`; `"internal"` for non-SyncErrors. */

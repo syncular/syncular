@@ -295,8 +295,7 @@ class ShimProcess {
   /** §1.1 header source and authentication stand-in of an `auth` client. */
   readonly #auth: DriverAuth | undefined;
   #connection:
-    | Awaited<ReturnType<ClientEndpoints['connectRealtime']>>
-    | undefined;
+    Awaited<ReturnType<ClientEndpoints['connectRealtime']>> | undefined;
   /** §8.7 socket round in flight on the shim's behalf: the host owns
    * the WS-binding seam for the native core (tagging, chunk assembly),
    * mirroring what a native app shell does at its socket layer. */

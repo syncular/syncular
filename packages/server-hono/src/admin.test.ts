@@ -138,13 +138,9 @@ describe('mount refusal (no default-open admin)', () => {
       storage: new SqliteServerStorage(),
       segments: new MemorySegmentStore(),
     });
-    expect(() =>
-      createSyncularAdminRoutes(
-        admin,
-        // oxlint-disable-next-line typescript/no-explicit-any -- intentionally omitting the required guard.
-        {} as any,
-      ),
-    ).toThrow(/authorize/);
+    expect(() => createSyncularAdminRoutes(admin, {} as any)).toThrow(
+      /authorize/,
+    );
   });
 });
 

@@ -545,44 +545,42 @@ export const schemaBumpScenarios: readonly Scenario[] = [
         },
       },
     ] satisfies { change: string; docs: Partial<DriverTable> }[]
-  ).map(
-    ({ change, docs }): Scenario => ({
-      name: `schema-bump/a-0.101.0-table-with-a-${change}-column-resets`,
-      specRefs: ['§7.4.3'],
-      requires: ['storage-fault'],
-      server: { schema: UPGRADE },
-      async run(ctx) {
-        const { a, tasks } = await replicaOf0101(ctx);
-        const v2: DriverSchema = {
-          version: 2,
-          tables: [
-            {
-              ...(UPGRADE.tables[0] as DriverTable),
-              equivalentGenerations: ['tasks-1'],
-            },
-            { ...(UPGRADE.tables[1] as DriverTable), ...docs },
-          ],
-        };
-        await ctx.server.restart(v2);
-        await ctx.recreateClient(a, v2);
-        checkEqual(
-          await unitProgress(a, U1),
-          tasks,
-          'the unchanged table keeps its unit',
-        );
-        checkEqual(
-          (await a.api.unitState(unitId(DOCS_UNIT)))?.cursor,
-          -1,
-          'the changed table resets',
-        );
-        checkEqual(
-          await a.api.readRows('docs'),
-          [],
-          'the changed table is recreated',
-        );
-      },
-    }),
-  ),
+  ).map(({ change, docs }): Scenario => ({
+    name: `schema-bump/a-0.101.0-table-with-a-${change}-column-resets`,
+    specRefs: ['§7.4.3'],
+    requires: ['storage-fault'],
+    server: { schema: UPGRADE },
+    async run(ctx) {
+      const { a, tasks } = await replicaOf0101(ctx);
+      const v2: DriverSchema = {
+        version: 2,
+        tables: [
+          {
+            ...(UPGRADE.tables[0] as DriverTable),
+            equivalentGenerations: ['tasks-1'],
+          },
+          { ...(UPGRADE.tables[1] as DriverTable), ...docs },
+        ],
+      };
+      await ctx.server.restart(v2);
+      await ctx.recreateClient(a, v2);
+      checkEqual(
+        await unitProgress(a, U1),
+        tasks,
+        'the unchanged table keeps its unit',
+      );
+      checkEqual(
+        (await a.api.unitState(unitId(DOCS_UNIT)))?.cursor,
+        -1,
+        'the changed table resets',
+      );
+      checkEqual(
+        await a.api.readRows('docs'),
+        [],
+        'the changed table is recreated',
+      );
+    },
+  })),
   {
     // §7.4.3 declared indexes: an index-only change reconciles in place and
     // resets no table and no unit.
@@ -1802,65 +1800,63 @@ export const schemaBumpScenarios: readonly Scenario[] = [
       );
     },
   },
-  ...(['invalid', 'unreadable'] as const).map(
-    (failure): Scenario => ({
-      name: `schema-bump/${failure}-marker-refuses-recreation`,
-      specRefs: ['§7.4.1', '§7.4.2'],
-      async run(ctx) {
-        const a = await ctx.newClient({
-          actorId: 'actor-a',
-          clientId: 'client-a',
-          allowed: P1,
-        });
-        check(
-          a.api.executeStorageSql !== undefined,
-          'reference clients expose storage fault injection',
-        );
-        const commit = await a.api.mutate([
-          { op: 'upsert', table: 'tasks', values: task('queued', 'p1') },
-        ]);
-        const rows = await a.api.readRows('tasks');
-        await a.api.executeStorageSql(
-          failure === 'invalid'
-            ? "UPDATE _syncular_meta SET value = 'invalid' WHERE key = 'localSchemaVersion'"
-            : 'ALTER TABLE _syncular_meta RENAME COLUMN value TO unreadable_value',
-        );
-        let code: unknown;
-        try {
-          await ctx.recreateClient(a, FIXTURE_SCHEMA_V2);
-        } catch (error) {
-          code =
-            error instanceof Error && 'code' in error ? error.code : undefined;
-        }
-        checkEqual(
-          code,
-          'sync.local_corrupt',
-          '§7.4.2 read failures never become an absent marker',
-        );
-        await a.api.executeStorageSql(
-          failure === 'invalid'
-            ? "UPDATE _syncular_meta SET value = '1' WHERE key = 'localSchemaVersion'"
-            : 'ALTER TABLE _syncular_meta RENAME COLUMN unreadable_value TO value',
-        );
-        await ctx.recreateClient(a, FIXTURE_SCHEMA);
-        checkEqual(
-          await a.api.pendingCommitIds(),
-          [commit],
-          'marker refusal preserves the outbox',
-        );
-        checkEqual(
-          await a.api.readRows('tasks'),
-          rows,
-          'marker refusal preserves replica rows',
-        );
-        checkEqual(
-          await a.api.upgrading?.(),
-          false,
-          'marker refusal preserves the schema',
-        );
-      },
-    }),
-  ),
+  ...(['invalid', 'unreadable'] as const).map((failure): Scenario => ({
+    name: `schema-bump/${failure}-marker-refuses-recreation`,
+    specRefs: ['§7.4.1', '§7.4.2'],
+    async run(ctx) {
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: 'client-a',
+        allowed: P1,
+      });
+      check(
+        a.api.executeStorageSql !== undefined,
+        'reference clients expose storage fault injection',
+      );
+      const commit = await a.api.mutate([
+        { op: 'upsert', table: 'tasks', values: task('queued', 'p1') },
+      ]);
+      const rows = await a.api.readRows('tasks');
+      await a.api.executeStorageSql(
+        failure === 'invalid'
+          ? "UPDATE _syncular_meta SET value = 'invalid' WHERE key = 'localSchemaVersion'"
+          : 'ALTER TABLE _syncular_meta RENAME COLUMN value TO unreadable_value',
+      );
+      let code: unknown;
+      try {
+        await ctx.recreateClient(a, FIXTURE_SCHEMA_V2);
+      } catch (error) {
+        code =
+          error instanceof Error && 'code' in error ? error.code : undefined;
+      }
+      checkEqual(
+        code,
+        'sync.local_corrupt',
+        '§7.4.2 read failures never become an absent marker',
+      );
+      await a.api.executeStorageSql(
+        failure === 'invalid'
+          ? "UPDATE _syncular_meta SET value = '1' WHERE key = 'localSchemaVersion'"
+          : 'ALTER TABLE _syncular_meta RENAME COLUMN unreadable_value TO value',
+      );
+      await ctx.recreateClient(a, FIXTURE_SCHEMA);
+      checkEqual(
+        await a.api.pendingCommitIds(),
+        [commit],
+        'marker refusal preserves the outbox',
+      );
+      checkEqual(
+        await a.api.readRows('tasks'),
+        rows,
+        'marker refusal preserves replica rows',
+      );
+      checkEqual(
+        await a.api.upgrading?.(),
+        false,
+        'marker refusal preserves the schema',
+      );
+    },
+  })),
   ...(['variable', 'prefix', 'column', 'compatible'] as const).map(
     (change): Scenario => {
       const oldSchema: DriverSchema = {

@@ -68,8 +68,7 @@ function snapshotReadParams(
   args: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
   const command = args.command as
-    | { method: string; params: Record<string, unknown> }
-    | undefined;
+    { method: string; params: Record<string, unknown> } | undefined;
   return cmd === 'plugin:syncular|syncular_command' &&
     command?.method === 'snapshotRead'
     ? command.params
@@ -125,8 +124,7 @@ function defaultResponder(cmd: string, args: Record<string, unknown>): unknown {
     });
   }
   const command = args.command as
-    | { method: string; params: Record<string, unknown> }
-    | undefined;
+    { method: string; params: Record<string, unknown> } | undefined;
   const method = command?.method;
   switch (method) {
     case 'create':
@@ -706,8 +704,7 @@ describe('createTauriSyncClient', () => {
     // a construction failure and a preflighted re-create must stay gated.
     const { tauri } = makeTauri((cmd, args) => {
       const command = args.command as
-        | { method?: string; params?: Record<string, unknown> }
-        | undefined;
+        { method?: string; params?: Record<string, unknown> } | undefined;
       if (
         command?.method === 'create' &&
         command.params?.securityPreflight !== true
@@ -928,8 +925,7 @@ describe('createTauriSyncClient', () => {
 
     mode = 'busy';
     let failure:
-      | { code?: string; retryable?: boolean; details?: unknown }
-      | undefined;
+      { code?: string; retryable?: boolean; details?: unknown } | undefined;
     try {
       await client.snapshotRead({ statements: [] });
     } catch (error) {
@@ -1152,8 +1148,7 @@ describe('createTauriSyncClient', () => {
       (candidate) =>
         (
           candidate.args.command as
-            | { method?: string; params?: unknown }
-            | undefined
+            { method?: string; params?: unknown } | undefined
         )?.method === 'purgeLocalData',
     );
     expect(call?.args.command).toEqual({
@@ -1174,8 +1169,7 @@ describe('createTauriSyncClient', () => {
       (candidate) =>
         (
           candidate.args.command as
-            | { method?: string; params?: unknown }
-            | undefined
+            { method?: string; params?: unknown } | undefined
         )?.method === 'rebootstrapLocalData',
     );
     expect(call?.args.command).toEqual({
@@ -1237,8 +1231,7 @@ describe('createTauriSyncClient', () => {
         (candidate) =>
           (
             candidate.args.command as
-              | { method?: string; params?: unknown }
-              | undefined
+              { method?: string; params?: unknown } | undefined
           )?.method === 'previousVersionSnapshot',
       )?.args.command,
     ).toEqual({
@@ -1533,8 +1526,7 @@ describe('createTauriSyncClient', () => {
     };
     const { tauri, calls } = makeTauri((_cmd, args) => {
       const command = args.command as
-        | { method: string; params: Record<string, unknown> }
-        | undefined;
+        { method: string; params: Record<string, unknown> } | undefined;
       switch (command?.method) {
         case 'create':
           return OK({});

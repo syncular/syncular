@@ -85,7 +85,6 @@ async function waitForLockWaiter(observer: PgQueryable): Promise<number> {
 }
 
 gate('RFC 0007 real-Postgres receipts (SYNCULAR_PG_URL)', () => {
-  // oxlint-disable-next-line typescript/no-explicit-any -- dynamic Bun.sql handles.
   const handles: any[] = [];
   let admin: InstanceType<NonNullable<typeof BunSQL>>;
   beforeAll(async () => {
@@ -303,7 +302,6 @@ gate('RFC 0007 real-Postgres receipts (SYNCULAR_PG_URL)', () => {
     // its first statement behind activation.
     const writerStarted = Promise.withResolvers<void>();
     const writer = (async (): Promise<void> => {
-      // oxlint-disable-next-line typescript/no-explicit-any -- dynamic tx handle.
       await (sqlB as any).begin(async (tx: any) => {
         writerStarted.resolve();
         await tx.unsafe(
@@ -537,7 +535,6 @@ gate('RFC 0007 real-Postgres receipts (SYNCULAR_PG_URL)', () => {
     // The exact old writer path: raw SQL, no advisory call anywhere.
     const writerStarted = Promise.withResolvers<void>();
     const writer = (async (): Promise<void> => {
-      // oxlint-disable-next-line typescript/no-explicit-any -- dynamic tx handle.
       await (sqlB as any).begin(async (tx: any) => {
         writerStarted.resolve();
         await tx.unsafe(

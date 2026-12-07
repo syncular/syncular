@@ -1,0 +1,70 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  // Bun.build and Astro load these entry points indirectly.
+  "entry": [
+    "apps/demo/src/frontend/{main,worker}.ts",
+    "apps/demo-react/src/frontend/{main.tsx,worker.ts}",
+    "apps/docs/src/playground/{client,compiler.worker}.ts"
+  ],
+  // Scripts, probes, and fixtures invoked outside the static import graph.
+  "supportEntry": [
+    "scripts/*.{ts,mjs}",
+    "logo/*.mjs",
+    "packages/core/scripts/*.ts",
+    "apps/docs/scripts/*.mjs",
+    "bench/src/*.ts",
+    "load/src/*.ts",
+    "packages/react/test/fixtures/vite-no-tla.ts",
+    "packages/server/test/content-encoding.probe.ts",
+    "packages/server/test/sqlite-runtime/verify-node.mjs",
+    "packages/server-workers/test/workerd/{segment,sharded}-worker.ts",
+    "packages/web-client/test/browser/{serve-leadership,leadership-page,leadership-worker}.ts",
+    "packages/web-client/test/{local-authority,local-authority-browser,opfs-bootstrap,opfs-sibling}-worker.ts"
+  ],
+  "ignorePatterns": [
+    "packages/create-app/template/**",
+    "bindings/{flutter,kotlin,swift}/**",
+    "bindings/react-native/example/**",
+    "apps/docs/public/**",
+    "editors/vscode-syql/**",
+    // The servers build and serve these HTML scripts from TypeScript.
+    "{apps/demo,apps/demo-react,bindings/tauri/example}/src/frontend/index.html"
+  ],
+  "cache": {
+    "dir": ".cache/fallow"
+  },
+  "ignoreExports": [
+    {
+      "file": "**/*.{generated,queries}.ts",
+      "exports": ["*"]
+    }
+  ],
+  // Bench and the React demo resolve this package with Bun.resolveSync.
+  "ignoreDependencies": ["@sqlite.org/sqlite-wasm"],
+  // swiftc comes from the system. The other names come from package.json comments.
+  "ignoreBinaries": ["browsers", "image-size", "its", "multi-tab", "runs", "swiftc"],
+  "publicPackages": [
+    "@syncular/core",
+    "@syncular/crdt-yjs",
+    "create-syncular-app",
+    "@syncular/crypto",
+    "@syncular/react",
+    "@syncular/server",
+    "@syncular/server-hono",
+    "@syncular/server-workers",
+    "@syncular/tauri",
+    "@syncular/testkit",
+    "@syncular/typegen",
+    "@syncular/client"
+  ],
+  "rules": {
+    // Keep architectural and class-member findings visible during the migration.
+    "circular-dependencies": "warn",
+    "unused-class-members": "warn",
+    "unused-dev-dependencies": "error",
+    "boundary-violation": "off",
+    "policy-violation": "off"
+  },
+  // The sealed golden outputs are compared as text.
+  "ignoreFindings": ["packages/typegen/test/fixtures/sealed/*.{generated,queries}.ts"]
+}

@@ -32,9 +32,7 @@ export interface RealtimeHelloEvent {
 }
 
 export type WakeReason =
-  | 'delta-too-large'
-  | 'catchup-required'
-  | 'reset-required';
+  'delta-too-large' | 'catchup-required' | 'reset-required';
 
 export interface RealtimeSyncEvent {
   event: 'sync';

@@ -22,12 +22,7 @@ import type { RowsSegment } from './segment';
 import { decodeRowsSegment, ROWS_SEGMENT_FORMAT_VERSION } from './segment';
 
 export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 const BASE64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

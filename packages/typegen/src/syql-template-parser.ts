@@ -7,10 +7,7 @@ import {
 } from './syql-lexer';
 
 export type SyqlTemplateMode =
-  | 'statement'
-  | 'predicate'
-  | 'condition'
-  | 'order';
+  'statement' | 'predicate' | 'condition' | 'order';
 
 export interface SyqlRawTemplateNode {
   readonly kind: 'raw';
@@ -47,9 +44,7 @@ export interface SyqlWhenExpression {
 }
 
 export type SyqlEmbeddedNode =
-  | SyqlRawTemplateNode
-  | SyqlPredicateCall
-  | SyqlWhenExpression;
+  SyqlRawTemplateNode | SyqlPredicateCall | SyqlWhenExpression;
 
 export interface SyqlEmbeddedTemplate {
   readonly kind: 'template';

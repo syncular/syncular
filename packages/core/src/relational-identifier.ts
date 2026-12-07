@@ -10,9 +10,7 @@
 export const PORTABLE_RELATIONAL_IDENTIFIER_MAX_BYTES = 63;
 
 export type PortableRelationalIdentifierFailure =
-  | 'empty'
-  | 'reserved-prefix'
-  | 'too-long';
+  'empty' | 'reserved-prefix' | 'too-long';
 
 export class PortableRelationalIdentifierError extends Error {
   readonly code = 'schema.invalid_identifier';

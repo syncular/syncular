@@ -80,8 +80,7 @@ export function useQuery<Row, Params>(
   const hasParams = query.hasParams;
   const params = (hasParams ? paramsOrOptions : undefined) as Params;
   const options = (hasParams ? maybeOptions : paramsOrOptions) as
-    | NamedQueryOptions<Row>
-    | undefined;
+    NamedQueryOptions<Row> | undefined;
 
   const bound = query.bind(params) as readonly SqlValue[];
   const sql = query.sqlFor === undefined ? query.sql : query.sqlFor(params);

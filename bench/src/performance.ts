@@ -89,23 +89,21 @@ export function performanceOptions(args: string[]) {
     blobProfile === 'file' && blobStore === 'minio'
       ? 500_000_000
       : 16 * 1024 * 1024;
-  if (
-    !(
-      (values.workload === 'native-bytes' && values.lane === 'native') ||
-      (values.workload === 'read' &&
-        (values.lane === 'engine' || values.lane === 'socket')) ||
-      ([
-        'replay',
-        'purge',
-        'restart',
-        'commit-boundaries',
-        'blobs',
-        'fanout',
-        'reconnect',
-      ].includes(values.workload ?? '') &&
-        (values.lane === 'engine' || values.lane === 'socket'))
-    )
-  ) {
+  if (!(
+    (values.workload === 'native-bytes' && values.lane === 'native') ||
+    (values.workload === 'read' &&
+      (values.lane === 'engine' || values.lane === 'socket')) ||
+    ([
+      'replay',
+      'purge',
+      'restart',
+      'commit-boundaries',
+      'blobs',
+      'fanout',
+      'reconnect',
+    ].includes(values.workload ?? '') &&
+      (values.lane === 'engine' || values.lane === 'socket'))
+  )) {
     throw new Error(
       'Select native-bytes/native, read with engine/socket lane, or replay/purge/restart/commit-boundaries/blobs/fanout/reconnect with engine/socket lane',
     );

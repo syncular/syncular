@@ -44,11 +44,7 @@ export interface ReactiveQuerySpec<Row> {
 }
 
 export type LiveQueryPhase =
-  | 'loading'
-  | 'partial'
-  | 'ready'
-  | 'blocked'
-  | 'error';
+  'loading' | 'partial' | 'ready' | 'blocked' | 'error';
 
 export interface LiveQueryResult<Row> {
   readonly rows: readonly Row[];

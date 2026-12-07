@@ -12,7 +12,7 @@
 import { describe, expect, test } from 'bun:test';
 import { type BlobStore, blobIdFor } from '@syncular/server';
 
-export const CONTRACT_NOW = 1_750_000_000_000;
+const CONTRACT_NOW = 1_750_000_000_000;
 const PARTITION = 'p';
 const OTHER_PARTITION = 'q';
 const unreferenced = async (): Promise<boolean> => false;

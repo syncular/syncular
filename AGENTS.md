@@ -153,7 +153,7 @@ instruction, or consequence. Then check the survivors against the tells.
 
 ```sh
 bun install
-bun run check        # typecheck + oxlint/oxfmt + knip + tests. THE gate (pre-push hook runs it)
+bun run check        # typecheck, formatting, dead-code checks, and tests
 ```
 
 - Tests are split: `test:main` plus an isolated multi-tab lane (documented
@@ -163,10 +163,9 @@ bun run check        # typecheck + oxlint/oxfmt + knip + tests. THE gate (pre-pu
   run the core gate with automatic cache pruning. Use `bindings/tauri/check.sh`
   for the separate Tauri workspace. Cache policy lives in the
   [contributor guide](apps/docs/src/content/contributing.md#local-rust-build-caches).
-- Lint/format: oxlint (`.oxlintrc.json`) + oxfmt (`.oxfmtrc.json`); knip
-  guards unused files/deps/exports (`knip.json`). `bun run lint:fix` before
-  committing; generated files (`*.generated.ts`, `*.queries.ts`) are excluded
-  from all three.
+- Run `bun fmt` to format source. `bunfig.toml` excludes generated files.
+  `bun run fallow` checks for unused files, dependencies, and exports.
+  `.fallowrc.jsonc` declares public package APIs and dynamic entry points.
 - React package tests: bun:test + RTL over happy-dom (`--preload
   ./test/setup.ts`), `FakeClient` for hook semantics, `loopback.ts` +
   `handle-shape.ts` for the promise-path parity lane. Typegen has golden

@@ -499,12 +499,10 @@ export async function runPlan(
   const sections = new Map<string, ResponseFrame[]>();
   for (const [u, plan] of values.entries())
     sections.set(plan, [
-      ...[0, 1, 2].map(
-        (k): ResponseFrame => ({
-          type: 'SEGMENT_INLINE',
-          payload: segmentOf((u * 3 + k) % tables, plan, 'in', inlineRows),
-        }),
-      ),
+      ...[0, 1, 2].map((k): ResponseFrame => ({
+        type: 'SEGMENT_INLINE',
+        payload: segmentOf((u * 3 + k) % tables, plan, 'in', inlineRows),
+      })),
       ...(u === 0 ? refs : []),
     ]);
   const rows = values.length * 3 * inlineRows + 2 * refRows;

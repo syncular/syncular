@@ -1203,13 +1203,17 @@ export class D1ServerStorage
       try {
         await batch([
           this.#db
-            .prepare(`INSERT INTO sync_schema_migration
+            .prepare(
+              `INSERT INTO sync_schema_migration
           SELECT 2, '', '', '' WHERE EXISTS (SELECT 1 FROM sync_schema_meta
-            WHERE id=1 AND schema_version<>?) OR (?=0 AND EXISTS (SELECT 1 FROM sync_schema_meta WHERE id=1))`)
+            WHERE id=1 AND schema_version<>?) OR (?=0 AND EXISTS (SELECT 1 FROM sync_schema_meta WHERE id=1))`,
+            )
             .bind(marker?.schema_version ?? 0, marker === null ? 0 : 1),
           this.#db
-            .prepare(`INSERT OR IGNORE INTO sync_schema_migration
-          (id, target, source_layouts, state) VALUES (1,?,?,?)`)
+            .prepare(
+              `INSERT OR IGNORE INTO sync_schema_migration
+          (id, target, source_layouts, state) VALUES (1,?,?,?)`,
+            )
             .bind(target, marker?.layouts ?? '{}', JSON.stringify(state)),
         ]);
       } catch (error) {
@@ -1246,9 +1250,11 @@ export class D1ServerStorage
       try {
         await batch([
           this.#db
-            .prepare(`INSERT INTO sync_schema_migration
+            .prepare(
+              `INSERT INTO sync_schema_migration
             SELECT 2, '', '', '' WHERE NOT EXISTS (
-              SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`)
+              SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`,
+            )
             .bind(target, prior),
           ...statements,
           publish
@@ -1315,8 +1321,10 @@ export class D1ServerStorage
           if (verify) {
             statementsExecuted++;
             const { results } = await this.#db
-              .prepare(`SELECT * FROM (${selectRowsForRewriteSql(table, 'sqlite')})
-                WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`)
+              .prepare(
+                `SELECT * FROM (${selectRowsForRewriteSql(table, 'sqlite')})
+                WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`,
+              )
               .bind(
                 state.afterPartition,
                 state.afterRowId,
@@ -1502,8 +1510,10 @@ export class D1ServerStorage
               state,
               [
                 this.#db
-                  .prepare(`INSERT INTO sync_schema_meta(id, schema_version, layouts) VALUES (1,?,?)
-            ON CONFLICT(id) DO UPDATE SET schema_version=excluded.schema_version, layouts=excluded.layouts`)
+                  .prepare(
+                    `INSERT INTO sync_schema_meta(id, schema_version, layouts) VALUES (1,?,?)
+            ON CONFLICT(id) DO UPDATE SET schema_version=excluded.schema_version, layouts=excluded.layouts`,
+                  )
                   .bind(schema.version, layoutsOf(schema)),
               ],
               true,
@@ -1522,8 +1532,10 @@ export class D1ServerStorage
           const limit = Math.min(32, remaining - 3);
           statementsExecuted++;
           const { results } = await this.#db
-            .prepare(`SELECT * FROM (${selectChangesForRewriteSql('sqlite')})
-              WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`)
+            .prepare(
+              `SELECT * FROM (${selectChangesForRewriteSql('sqlite')})
+              WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`,
+            )
             .bind(
               plan.table,
               state.afterPartition,
@@ -1577,8 +1589,10 @@ export class D1ServerStorage
         const limit = Math.min(32, remaining - (rekey ? 4 : 3));
         statementsExecuted++;
         const { results } = await this.#db
-          .prepare(`SELECT * FROM (${selectRowsForRewriteSql(table, 'sqlite')})
-            WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`)
+          .prepare(
+            `SELECT * FROM (${selectRowsForRewriteSql(table, 'sqlite')})
+            WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1 AND target=? AND state=?)`,
+          )
           .bind(
             state.afterPartition,
             state.afterRowId,
@@ -1656,9 +1670,11 @@ export class D1ServerStorage
       try {
         const results = await db.batch([
           db
-            .prepare(`INSERT INTO sync_schema_migration SELECT 2, '', '', ''
+            .prepare(
+              `INSERT INTO sync_schema_migration SELECT 2, '', '', ''
             WHERE EXISTS (SELECT 1 FROM sync_schema_migration WHERE id=1)
-              OR NOT EXISTS (SELECT 1 FROM sync_schema_meta WHERE id=1 AND schema_version=?)`)
+              OR NOT EXISTS (SELECT 1 FROM sync_schema_meta WHERE id=1 AND schema_version=?)`,
+            )
             .bind(version),
           ...statements,
         ]);

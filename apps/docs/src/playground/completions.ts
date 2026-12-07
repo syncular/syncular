@@ -1,12 +1,7 @@
 import type { IrDocument } from '../../../../packages/typegen/src/ir';
 
 export type SyqlCompletionKind =
-  | 'column'
-  | 'input'
-  | 'keyword'
-  | 'qualifier'
-  | 'snippet'
-  | 'table';
+  'column' | 'input' | 'keyword' | 'qualifier' | 'snippet' | 'table';
 
 export interface SyqlCompletion {
   readonly label: string;

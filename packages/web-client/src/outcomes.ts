@@ -68,10 +68,7 @@ export type CommitOutcomeStatus =
   | 'replaced';
 
 export type CommitOutcomeResolution =
-  | 'active'
-  | 'resolved_keep_server'
-  | 'superseded'
-  | 'dismissed';
+  'active' | 'resolved_keep_server' | 'superseded' | 'dismissed';
 
 export type CommitOperationOutcome =
   | {

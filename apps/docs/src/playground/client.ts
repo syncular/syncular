@@ -1711,12 +1711,9 @@ class PlaygroundApp {
 
   #onField(event: Event): void {
     const target = event.target;
-    if (
-      !(
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLSelectElement
-      )
-    )
+    if (!(
+      target instanceof HTMLInputElement || target instanceof HTMLSelectElement
+    ))
       return;
     const name = target.dataset.input;
     if (name === undefined) return;

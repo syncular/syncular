@@ -29,8 +29,7 @@ if (import.meta.main) {
   let blobFixture = false;
   let blobDiagnostics = true;
   let sampling:
-    | { stop: () => void; result: Promise<unknown>; started: number }
-    | undefined;
+    { stop: () => void; result: Promise<unknown>; started: number } | undefined;
   const measurements: Record<string, MethodMeasurement> = {};
   let pushes: Array<Array<[string, number]>> = [];
   let pushResults: PushResultFrame[] = [];

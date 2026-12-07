@@ -15,12 +15,7 @@
 // ---------------------------------------------------------------------------
 
 export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 /**
  * A row value crossing the driver boundary. Bytes-typed columns travel as
@@ -28,11 +23,7 @@ export type JsonValue =
  * natural JSON form (`json`-typed columns stay raw strings, §2.4).
  */
 export type DriverRowValue =
-  | string
-  | number
-  | boolean
-  | null
-  | { readonly $bytes: string };
+  string | number | boolean | null | { readonly $bytes: string };
 
 export type DriverRow = Readonly<Record<string, DriverRowValue>>;
 
@@ -125,8 +116,7 @@ export interface DriverTable {
   readonly primaryKey: string;
   readonly scopes: readonly DriverScopePattern[];
   readonly writeScopeVariables?:
-    | readonly string[]
-    | readonly (readonly string[])[];
+    readonly string[] | readonly (readonly string[])[];
   readonly indexes?: readonly {
     readonly name: string;
     readonly columns: readonly string[];
@@ -1151,9 +1141,7 @@ export interface DriverPreviousVersionAuditEntry {
   readonly commitId: string;
   readonly table: string;
   readonly reason:
-    | 'unknown-table'
-    | 'unknown-column'
-    | 'missing-required-column';
+    'unknown-table' | 'unknown-column' | 'missing-required-column';
   readonly column?: string;
 }
 
@@ -1234,10 +1222,7 @@ export interface DriverAuthorityReadResult {
 }
 /** SPEC §8.8 transport gate states. */
 export type DriverTransportGate =
-  | 'closed'
-  | 'pull'
-  | 'open'
-  | { readonly through: string };
+  'closed' | 'pull' | 'open' | { readonly through: string };
 
 export interface ClientCreateOptions {
   readonly authorityReads?: readonly DriverAuthorityQuery[];

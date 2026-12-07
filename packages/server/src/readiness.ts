@@ -22,9 +22,7 @@ export const SYNC_SERVER_READINESS_ERROR_CODE =
   'sync.schema_not_ready' as const;
 
 export type SyncServerReadinessPhase =
-  | 'schema_compile'
-  | 'storage_migration'
-  | 'backfill_checkpoint';
+  'schema_compile' | 'storage_migration' | 'backfill_checkpoint';
 
 export class SyncServerReadinessError extends Error {
   override readonly name = 'SyncServerReadinessError';

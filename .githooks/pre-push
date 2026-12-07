@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Pre-push gate: dependency security plus the root check (typecheck + lint +
-# tests incl. the isolated multi-tab lane). Broader Cargo/bindings/bench gates
-# still run in CI (ci.yml).
+# The pre-push hook audits dependencies and runs bun run check.
+# CI also runs the Cargo, binding, and benchmark gates.
 set -euo pipefail
 
 for tool in cargo-audit cargo-deny; do

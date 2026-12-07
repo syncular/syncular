@@ -680,8 +680,7 @@ export async function applySqliteSegment(
     // before (from the end of its writes to the return of its transaction)
     // and the fixed part. A replaying chunk holds one statement.
     let model:
-      | { rows: number; write: number; perRow: number | undefined }
-      | undefined;
+      { rows: number; write: number; perRow: number | undefined } | undefined;
     const carried = options.chunkRows?.get(table.name);
     for (let size = (!options.clearFirst && carried) || 1024; ;) {
       if (options.isCurrent?.() === false) return applied - resumed;

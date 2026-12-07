@@ -2,14 +2,12 @@
  * A `PgExecutor` over Bun.sql for tests against a real PostgreSQL at
  * `SYNCULAR_PG_URL`; `realPg` is undefined without that URL or Bun.sql.
  */
-/* oxlint-disable typescript/no-explicit-any -- Bun.sql and its handles are dynamic. */
 import type { PgExecutor, PgQueryable } from '@syncular/server';
 
 export const PG_URL = process.env.SYNCULAR_PG_URL;
 
 export const BunSQL = (Bun as any).SQL as
-  | undefined
-  | (new (url: string) => any);
+  undefined | (new (url: string) => any);
 
 export function queryableOver(handle: any): PgQueryable {
   return {

@@ -511,13 +511,11 @@ export async function openLocalAuthority(
       .slice(0, through + 1)
       .flatMap((commit) => commit.operations)
       .reverse()
-      .map(
-        (operation): PushOperation => ({
-          table: operation.table,
-          rowId: operation.rowId,
-          op: 'delete',
-        }),
-      );
+      .map((operation): PushOperation => ({
+        table: operation.table,
+        rowId: operation.rowId,
+        op: 'delete',
+      }));
     const attempt = ordinal('undo') + 1;
     writeMeta({ undo: String(attempt) });
     for (

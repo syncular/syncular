@@ -154,8 +154,7 @@ class WasmClientDatabase implements ClientDatabase {
   readonly #sqlite3: Sqlite3Static;
   /** RFC 0005: present only for a persistent OPFS database. */
   readonly #sah:
-    | { readonly util: SahPoolUtil; readonly lease: LeaderLease }
-    | undefined;
+    { readonly util: SahPoolUtil; readonly lease: LeaderLease } | undefined;
   readonly #fence: StorageFence | undefined;
   readonly #statements = new Map<string, Oo1Statement>();
   #closed = false;

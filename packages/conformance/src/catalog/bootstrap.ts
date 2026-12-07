@@ -22,223 +22,206 @@ const P1 = { project_id: ['p1'] } as const;
 const U1 = { project_id: 'p1' } as const;
 
 export const bootstrapScenarios: readonly Scenario[] = [
-  ...(['http', 'socket'] as const).map(
-    (binding): Scenario => ({
-      name: `bootstrap/keepalive-while-segments-build-${binding}`,
-      specRefs: ['§1.6', '§1.8', '§8.7'],
-      requires: [
-        'segment-refs',
-        'server-limits',
-        'build-keepalive',
-        ...(binding === 'socket' ? (['realtime'] as const) : []),
-      ],
-      server: { limits: { inlineSegmentMaxBytes: 0 } },
-      async run(ctx) {
-        await seedTasks(ctx, [
-          task('t1', 'p1', 'one'),
-          task('t2', 'p1', 'two'),
-        ]);
-        const a = await ctx.newClient({
-          actorId: 'actor-a',
-          clientId: 'client-a',
-          allowed: P1,
-        });
-        if (binding === 'socket') await a.api.connectRealtime();
-        await syncOk(a);
-        await a.api.subscribe(U1);
-        const responses = captureResponses(ctx, a);
-        const hold = ctx.server.holdSegmentPuts?.();
-        if (hold === undefined) throw new Error('holdSegmentPuts missing');
-        // The bootstrap's segment put waits while a keepalive interval
-        // elapses; the round then completes with the rows.
-        const round = a.api.sync();
-        await hold.waiting;
-        hold.elapseKeepalive();
-        hold.release();
-        const result = await round;
-        check(result.ok, 'the round completes after its KEEPALIVE frames');
-        checkEqual(
-          responses()
-            .at(-1)
-            ?.frames.slice(0, 3)
-            .map((frame) => frame.type),
-          ['RESP_HEADER', 'KEEPALIVE', 'SUB_START'],
-          'the header frame and a KEEPALIVE precede the body (§1.6)',
+  ...(['http', 'socket'] as const).map((binding): Scenario => ({
+    name: `bootstrap/keepalive-while-segments-build-${binding}`,
+    specRefs: ['§1.6', '§1.8', '§8.7'],
+    requires: [
+      'segment-refs',
+      'server-limits',
+      'build-keepalive',
+      ...(binding === 'socket' ? (['realtime'] as const) : []),
+    ],
+    server: { limits: { inlineSegmentMaxBytes: 0 } },
+    async run(ctx) {
+      await seedTasks(ctx, [task('t1', 'p1', 'one'), task('t2', 'p1', 'two')]);
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: 'client-a',
+        allowed: P1,
+      });
+      if (binding === 'socket') await a.api.connectRealtime();
+      await syncOk(a);
+      await a.api.subscribe(U1);
+      const responses = captureResponses(ctx, a);
+      const hold = ctx.server.holdSegmentPuts?.();
+      if (hold === undefined) throw new Error('holdSegmentPuts missing');
+      // The bootstrap's segment put waits while a keepalive interval
+      // elapses; the round then completes with the rows.
+      const round = a.api.sync();
+      await hold.waiting;
+      hold.elapseKeepalive();
+      hold.release();
+      const result = await round;
+      check(result.ok, 'the round completes after its KEEPALIVE frames');
+      checkEqual(
+        responses()
+          .at(-1)
+          ?.frames.slice(0, 3)
+          .map((frame) => frame.type),
+        ['RESP_HEADER', 'KEEPALIVE', 'SUB_START'],
+        'the header frame and a KEEPALIVE precede the body (§1.6)',
+      );
+      if (binding === 'socket') {
+        check(
+          a.realtime.roundsCompleted >= 2,
+          'the round rode the socket (§8.7)',
         );
-        if (binding === 'socket') {
-          check(
-            a.realtime.roundsCompleted >= 2,
-            'the round rode the socket (§8.7)',
-          );
-        }
-        await expectConverged(ctx, 'tasks', [a]);
-      },
-    }),
-  ),
-  ...[0b0011, 0b0111].map(
-    (accept): Scenario => ({
-      name: `bootstrap/live-progress-intermediate-import-${accept === 3 ? 'rows' : 'sqlite'}`,
-      specRefs: ['§7.7', '§7.8', '§5.2', '§5.3'],
-      requires:
+      }
+      await expectConverged(ctx, 'tasks', [a]);
+    },
+  })),
+  ...[0b0011, 0b0111].map((accept): Scenario => ({
+    name: `bootstrap/live-progress-intermediate-import-${accept === 3 ? 'rows' : 'sqlite'}`,
+    specRefs: ['§7.7', '§7.8', '§5.2', '§5.3'],
+    requires:
+      accept === 3
+        ? ['segment-refs', 'server-limits']
+        : ['segment-refs', 'server-limits', 'sqlite-image'],
+    server: { limits: { inlineSegmentMaxBytes: 0 } },
+    async run(ctx) {
+      // An image of 4,097 rows commits 1,024 rows, then the other 3,073.
+      const rows = accept === 3 ? 2049 : 4097;
+      for (let start = 0; start < rows; start += 500) {
+        await seedTasks(
+          ctx,
+          Array.from({ length: Math.min(500, rows - start) }, (_, i) =>
+            task(`task-${start + i}`, 'p1', 'progress'),
+          ),
+        );
+      }
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: 'client-a',
+        allowed: P1,
+        limits: { accept, limitSnapshotRows: accept === 3 ? 4096 : 1 },
+      });
+      // Establish the log epoch before measuring import revisions.
+      await syncOk(a);
+      await a.api.subscribe(U1);
+      await a.api.drainChangeBatches?.();
+      await syncOk(a);
+      const batches = await a.api.drainChangeBatches?.();
+      checkEqual(
+        batches?.filter((batch) =>
+          batch.tables.some((table) => table.table === 'tasks'),
+        ).length,
+        accept === 3 ? 3 : 2,
         accept === 3
-          ? ['segment-refs', 'server-limits']
-          : ['segment-refs', 'server-limits', 'sqlite-image'],
-      server: { limits: { inlineSegmentMaxBytes: 0 } },
-      async run(ctx) {
-        // An image of 4,097 rows commits 1,024 rows, then the other 3,073.
-        const rows = accept === 3 ? 2049 : 4097;
-        for (let start = 0; start < rows; start += 500) {
-          await seedTasks(
-            ctx,
-            Array.from({ length: Math.min(500, rows - start) }, (_, i) =>
-              task(`task-${start + i}`, 'p1', 'progress'),
-            ),
-          );
-        }
-        const a = await ctx.newClient({
+          ? 'each rows block publishes one committed revision'
+          : 'a first page commits 1,024 rows, then the rest of the image: two revisions (§5.3)',
+      );
+      const events = await a.api.drainProgress?.();
+      check(events !== undefined, 'driver captures live listener events');
+      check(
+        events?.some(
+          (p) =>
+            p.state === 'running' &&
+            p.phase === 'import' &&
+            p.rowsProcessed === 1024,
+        ) === true,
+        'intermediate import at 1024 rows',
+      );
+      check(
+        events?.some(
+          (p) =>
+            p.state === 'running' &&
+            p.phase === 'import' &&
+            p.rowsProcessed === 2048,
+        ) === true,
+        'intermediate import at 2048 rows',
+      );
+      checkEqual(events?.at(-1)?.state, 'complete', 'terminal follows import');
+      checkEqual(events?.at(-1)?.rowsProcessed, rows, 'exact final counter');
+      checkEqual(
+        (await a.api.readRows('tasks')).length,
+        rows,
+        'committed rows after completion',
+      );
+    },
+  })),
+  ...[0b0011, 0b0111].map((accept): Scenario => ({
+    name: `bootstrap/unit-extent-across-segments-and-rounds-${accept === 3 ? 'rows' : 'sqlite'}`,
+    specRefs: ['§4.4', '§4.7', '§7.7', '§5.3'],
+    requires:
+      accept === 3 ? ['server-limits'] : ['server-limits', 'sqlite-image'],
+    async run(ctx) {
+      for (let start = 0; start < 1000; start += 500) {
+        await seedTasks(
+          ctx,
+          Array.from({ length: 500 }, (_, i) =>
+            task(`task-${String(start + i).padStart(4, '0')}`, 'p1', 'x'),
+          ),
+        );
+      }
+      const id = unitId(U1);
+      const progressOf = async (clientId: string, omitUnitExtent: boolean) => {
+        const client = await ctx.newClient({
           actorId: 'actor-a',
-          clientId: 'client-a',
+          clientId,
           allowed: P1,
-          limits: { accept, limitSnapshotRows: accept === 3 ? 4096 : 1 },
+          // Rows: 200-row pages, three per section, so two rounds of
+          // several segments. Images: one range image per section.
+          limits:
+            accept === 3
+              ? { accept, limitSnapshotRows: 200, maxSnapshotPages: 3 }
+              : { accept, limitSnapshotRows: 1, maxSnapshotPages: 1 },
         });
-        // Establish the log epoch before measuring import revisions.
-        await syncOk(a);
-        await a.api.subscribe(U1);
-        await a.api.drainChangeBatches?.();
-        await syncOk(a);
-        const batches = await a.api.drainChangeBatches?.();
+        client.faults.omitUnitExtent = omitUnitExtent;
+        await syncOk(client);
+        await client.api.subscribe(U1);
+        await client.api.drainProgress?.();
+        const first = await syncOk(client);
+        await syncIdle(client);
         checkEqual(
-          batches?.filter((batch) =>
-            batch.tables.some((table) => table.table === 'tasks'),
-          ).length,
-          accept === 3 ? 3 : 2,
-          accept === 3
-            ? 'each rows block publishes one committed revision'
-            : 'a first page commits 1,024 rows, then the rest of the image: two revisions (§5.3)',
-        );
-        const events = await a.api.drainProgress?.();
-        check(events !== undefined, 'driver captures live listener events');
-        check(
-          events?.some(
-            (p) =>
-              p.state === 'running' &&
-              p.phase === 'import' &&
-              p.rowsProcessed === 1024,
-          ) === true,
-          'intermediate import at 1024 rows',
-        );
-        check(
-          events?.some(
-            (p) =>
-              p.state === 'running' &&
-              p.phase === 'import' &&
-              p.rowsProcessed === 2048,
-          ) === true,
-          'intermediate import at 2048 rows',
-        );
-        checkEqual(
-          events?.at(-1)?.state,
-          'complete',
-          'terminal follows import',
-        );
-        checkEqual(events?.at(-1)?.rowsProcessed, rows, 'exact final counter');
-        checkEqual(
-          (await a.api.readRows('tasks')).length,
-          rows,
-          'committed rows after completion',
-        );
-      },
-    }),
-  ),
-  ...[0b0011, 0b0111].map(
-    (accept): Scenario => ({
-      name: `bootstrap/unit-extent-across-segments-and-rounds-${accept === 3 ? 'rows' : 'sqlite'}`,
-      specRefs: ['§4.4', '§4.7', '§7.7', '§5.3'],
-      requires:
-        accept === 3 ? ['server-limits'] : ['server-limits', 'sqlite-image'],
-      async run(ctx) {
-        for (let start = 0; start < 1000; start += 500) {
-          await seedTasks(
-            ctx,
-            Array.from({ length: 500 }, (_, i) =>
-              task(`task-${String(start + i).padStart(4, '0')}`, 'p1', 'x'),
-            ),
-          );
-        }
-        const id = unitId(U1);
-        const progressOf = async (
-          clientId: string,
-          omitUnitExtent: boolean,
-        ) => {
-          const client = await ctx.newClient({
-            actorId: 'actor-a',
-            clientId,
-            allowed: P1,
-            // Rows: 200-row pages, three per section, so two rounds of
-            // several segments. Images: one range image per section.
-            limits:
-              accept === 3
-                ? { accept, limitSnapshotRows: 200, maxSnapshotPages: 3 }
-                : { accept, limitSnapshotRows: 1, maxSnapshotPages: 1 },
-          });
-          client.faults.omitUnitExtent = omitUnitExtent;
-          await syncOk(client);
-          await client.api.subscribe(U1);
-          await client.api.drainProgress?.();
-          const first = await syncOk(client);
-          await syncIdle(client);
-          checkEqual(
-            (await client.api.readRows('tasks')).length,
-            1000,
-            'the unit bootstrapped',
-          );
-          return {
-            rounds: first.bootstrapping.length > 0,
-            events: (await client.api.drainProgress?.()) ?? [],
-          };
-        };
-        const stated = await progressOf('client-a', false);
-        if (accept === 3) check(stated.rounds, 'the bootstrap spans rounds');
-        const named = stated.events.filter((p) => p.unitId === id);
-        check(named.length > 0, 'progress names the unit');
-        checkEqual(
-          named[0]?.unitRowsTotal,
+          (await client.api.readRows('tasks')).length,
           1000,
-          'the first snapshot naming the unit carries its total',
+          'the unit bootstrapped',
         );
-        const processed = stated.events.flatMap((p) =>
-          p.unitRowsProcessed === undefined ? [] : [p.unitRowsProcessed],
-        );
-        check(
-          processed.every((n, i) => i === 0 || n >= processed[i - 1]!),
-          'the unit count only rises across segments and rounds',
-        );
-        check(
-          stated.events.every(
-            (p) =>
-              p.unitRowsTotal === undefined ||
-              (p.unitRowsTotal === 1000 &&
-                (p.unitRowsProcessed ?? 0) <= p.unitRowsTotal),
-          ),
-          'every stated total is 1,000 and bounds the count',
-        );
-        checkEqual(processed.at(-1), 1000, 'the count ends at the total');
-        const absent = await progressOf('client-b', true);
-        check(
-          absent.events.some((p) => p.unitId === id),
-          'progress names the unit without an extent',
-        );
-        check(
-          absent.events.every(
-            (p) =>
-              p.unitRowsTotal === undefined &&
-              p.unitRowsProcessed === undefined,
-          ),
-          'a unit whose extent the server does not state reports no total',
-        );
-      },
-    }),
-  ),
+        return {
+          rounds: first.bootstrapping.length > 0,
+          events: (await client.api.drainProgress?.()) ?? [],
+        };
+      };
+      const stated = await progressOf('client-a', false);
+      if (accept === 3) check(stated.rounds, 'the bootstrap spans rounds');
+      const named = stated.events.filter((p) => p.unitId === id);
+      check(named.length > 0, 'progress names the unit');
+      checkEqual(
+        named[0]?.unitRowsTotal,
+        1000,
+        'the first snapshot naming the unit carries its total',
+      );
+      const processed = stated.events.flatMap((p) =>
+        p.unitRowsProcessed === undefined ? [] : [p.unitRowsProcessed],
+      );
+      check(
+        processed.every((n, i) => i === 0 || n >= processed[i - 1]!),
+        'the unit count only rises across segments and rounds',
+      );
+      check(
+        stated.events.every(
+          (p) =>
+            p.unitRowsTotal === undefined ||
+            (p.unitRowsTotal === 1000 &&
+              (p.unitRowsProcessed ?? 0) <= p.unitRowsTotal),
+        ),
+        'every stated total is 1,000 and bounds the count',
+      );
+      checkEqual(processed.at(-1), 1000, 'the count ends at the total');
+      const absent = await progressOf('client-b', true);
+      check(
+        absent.events.some((p) => p.unitId === id),
+        'progress names the unit without an extent',
+      );
+      check(
+        absent.events.every(
+          (p) =>
+            p.unitRowsTotal === undefined && p.unitRowsProcessed === undefined,
+        ),
+        'a unit whose extent the server does not state reports no total',
+      );
+    },
+  })),
   {
     name: 'bootstrap/live-progress-failure-and-retry',
     specRefs: ['§7.7', '§5.1', '§1.4'],

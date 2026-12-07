@@ -15,7 +15,7 @@ export const DEMO_PARTITION = 'demo';
 export const SEED_ACTOR = 'operator';
 
 /** The two signed-in people: the laptop is Ada (lead), the phone is Ben. */
-export const DEMO_ACTORS = ['ada', 'ben'] as const;
+const DEMO_ACTORS = ['ada', 'ben'] as const;
 
 export function isDemoActor(
   value: string | null | undefined,

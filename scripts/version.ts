@@ -529,12 +529,10 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'check') {
-    if (
-      !(
-        args.length === 0 ||
-        (args.length === 1 && args[0] === '--materialized')
-      )
-    ) {
+    if (!(
+      args.length === 0 ||
+      (args.length === 1 && args[0] === '--materialized')
+    )) {
       throw new Error(usage());
     }
     const mode: VersionMode =

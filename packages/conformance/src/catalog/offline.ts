@@ -914,117 +914,115 @@ export const offlineScenarios: readonly Scenario[] = [
       await expectConverged(ctx, 'tasks', [a]);
     },
   },
-  ...[499, 500, 501].map(
-    (operationCount): Scenario => ({
-      name: `offline/outbox-budget-${operationCount}`,
-      specRefs: ['§6.1', '§7.1', '§2.3'],
-      async run(ctx) {
-        const a = await bootstrapped(ctx, 'actor-a', 'client-a');
-        const first = await a.api.mutate(
-          Array.from({ length: operationCount }, (_, index) => ({
-            op: 'upsert' as const,
-            table: 'tasks',
-            values: task(`filler-${index}`, 'p1'),
-          })),
-        );
-        const second = await a.api.mutate([
-          {
-            op: 'upsert',
-            table: 'tasks',
-            values: task('edited', 'p1', 'older'),
-          },
-          { op: 'upsert', table: 'tasks', values: task('sibling', 'p1') },
-        ]);
-        const third = await a.api.mutate([
-          {
-            op: 'upsert',
-            table: 'tasks',
-            values: task('edited', 'p1', 'newest'),
-          },
-        ]);
-        a.sentRequests.length = 0;
-        if (operationCount > 500) {
-          const capacity = await a.api.sync();
-          check(!capacity.ok, 'oversized first commit is a capacity error');
-          if (!capacity.ok) {
-            checkEqual(
-              capacity.errorCode,
-              'client.push_request_too_large',
-              'typed capacity code',
-            );
-            checkEqual(capacity.details?.kind, 'operations', 'operation kind');
-          }
+  ...[499, 500, 501].map((operationCount): Scenario => ({
+    name: `offline/outbox-budget-${operationCount}`,
+    specRefs: ['§6.1', '§7.1', '§2.3'],
+    async run(ctx) {
+      const a = await bootstrapped(ctx, 'actor-a', 'client-a');
+      const first = await a.api.mutate(
+        Array.from({ length: operationCount }, (_, index) => ({
+          op: 'upsert' as const,
+          table: 'tasks',
+          values: task(`filler-${index}`, 'p1'),
+        })),
+      );
+      const second = await a.api.mutate([
+        {
+          op: 'upsert',
+          table: 'tasks',
+          values: task('edited', 'p1', 'older'),
+        },
+        { op: 'upsert', table: 'tasks', values: task('sibling', 'p1') },
+      ]);
+      const third = await a.api.mutate([
+        {
+          op: 'upsert',
+          table: 'tasks',
+          values: task('edited', 'p1', 'newest'),
+        },
+      ]);
+      a.sentRequests.length = 0;
+      if (operationCount > 500) {
+        const capacity = await a.api.sync();
+        check(!capacity.ok, 'oversized first commit is a capacity error');
+        if (!capacity.ok) {
           checkEqual(
-            await a.api.pendingCommitIds(),
-            [first, second, third],
-            'whole outbox survives the capacity error',
+            capacity.errorCode,
+            'client.push_request_too_large',
+            'typed capacity code',
           );
-          checkEqual(
-            await ctx.server.getMaxCommitSeq(),
-            0,
-            'capacity error sent no request',
-          );
-        } else {
-          a.faults.dropNextResponses = 1;
-          await syncFails(
-            a,
-            'transport.lost',
-            'lost first batch acknowledgement',
-          );
-          checkEqual(
-            await a.api.pendingCommitIds(),
-            [first, second, third],
-            'lost reply preserves FIFO queue',
-          );
-          const retried = await syncOk(a);
-          checkEqual(
-            retried.applied,
-            [first],
-            'retry drains only the first commit',
-          );
-          checkEqual(
-            await ctx.server.getMaxCommitSeq(),
-            1,
-            'retry applies the first commit once',
-          );
-          const remaining = await syncOk(a);
-          checkEqual(
-            remaining.applied,
-            [second, third],
-            'suffix applies in creation order',
-          );
-          checkEqual(await a.api.pendingCommitIds(), [], 'suffix drains');
-          await syncIdle(a);
-          const edited = (await ctx.server.readRows('tasks')).find(
-            (row) => row.rowId === 'edited',
-          );
-          checkEqual(
-            edited?.values.title,
-            'newest',
-            'newest edit survives batching',
-          );
-          await expectConverged(ctx, 'tasks', [a], {
-            variable: 'project_id',
-            values: ['p1'],
-          });
+          checkEqual(capacity.details?.kind, 'operations', 'operation kind');
         }
-        const batches = a.sentRequests
-          .map((bytes) => {
-            const request = decodeMessage(bytes);
-            check(request.msgKind === 'request', 'captured a request');
-            return request.frames.flatMap((frame) =>
-              frame.type === 'PUSH_COMMIT' ? [frame.clientCommitId] : [],
-            );
-          })
-          .filter((ids) => ids.length > 0);
         checkEqual(
-          batches,
-          operationCount > 500 ? [] : [[first], [first], [second, third]],
-          'wire batches preserve the contiguous prefix',
+          await a.api.pendingCommitIds(),
+          [first, second, third],
+          'whole outbox survives the capacity error',
         );
-      },
-    }),
-  ),
+        checkEqual(
+          await ctx.server.getMaxCommitSeq(),
+          0,
+          'capacity error sent no request',
+        );
+      } else {
+        a.faults.dropNextResponses = 1;
+        await syncFails(
+          a,
+          'transport.lost',
+          'lost first batch acknowledgement',
+        );
+        checkEqual(
+          await a.api.pendingCommitIds(),
+          [first, second, third],
+          'lost reply preserves FIFO queue',
+        );
+        const retried = await syncOk(a);
+        checkEqual(
+          retried.applied,
+          [first],
+          'retry drains only the first commit',
+        );
+        checkEqual(
+          await ctx.server.getMaxCommitSeq(),
+          1,
+          'retry applies the first commit once',
+        );
+        const remaining = await syncOk(a);
+        checkEqual(
+          remaining.applied,
+          [second, third],
+          'suffix applies in creation order',
+        );
+        checkEqual(await a.api.pendingCommitIds(), [], 'suffix drains');
+        await syncIdle(a);
+        const edited = (await ctx.server.readRows('tasks')).find(
+          (row) => row.rowId === 'edited',
+        );
+        checkEqual(
+          edited?.values.title,
+          'newest',
+          'newest edit survives batching',
+        );
+        await expectConverged(ctx, 'tasks', [a], {
+          variable: 'project_id',
+          values: ['p1'],
+        });
+      }
+      const batches = a.sentRequests
+        .map((bytes) => {
+          const request = decodeMessage(bytes);
+          check(request.msgKind === 'request', 'captured a request');
+          return request.frames.flatMap((frame) =>
+            frame.type === 'PUSH_COMMIT' ? [frame.clientCommitId] : [],
+          );
+        })
+        .filter((ids) => ids.length > 0);
+      checkEqual(
+        batches,
+        operationCount > 500 ? [] : [[first], [first], [second, third]],
+        'wire batches preserve the contiguous prefix',
+      );
+    },
+  })),
   {
     name: 'offline/outbox-fifo-replay',
     specRefs: ['§7.1', '§7.2', 'B.2'],

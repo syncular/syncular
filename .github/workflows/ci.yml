@@ -31,7 +31,7 @@ jobs:
       - name: Audit dependencies
         run: bun run audit
 
-      - name: Check (typecheck + lint + test)
+      - name: Check (typecheck, formatting, dead code, and tests)
         run: bun run check
 
       - name: Build and verify packed Node and Bun exports

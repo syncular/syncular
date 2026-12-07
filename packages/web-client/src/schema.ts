@@ -856,11 +856,7 @@ export function recordToRowValues(
 // ---------------------------------------------------------------------------
 
 export type JsonRowValue =
-  | string
-  | number
-  | boolean
-  | null
-  | { readonly $bytes: string };
+  string | number | boolean | null | { readonly $bytes: string };
 
 export function bytesToHex(bytes: Uint8Array): string {
   let out = '';

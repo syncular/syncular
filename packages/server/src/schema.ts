@@ -78,8 +78,7 @@ export interface TableSchema {
   /** Write sets (§3.4): one list of variables, or alternative lists whose
    * first is the owner set. Defaults to one set of every scope variable. */
   readonly writeScopeVariables?:
-    | readonly string[]
-    | readonly (readonly string[])[];
+    readonly string[] | readonly (readonly string[])[];
   /** User indexes (optional) — created on the server's relational tables. */
   readonly indexes?: readonly IndexSchema[];
   /** Server-only indexes (optional); names share the namespace of `indexes`. */

@@ -67,9 +67,7 @@ export interface SyqlGroupParameter {
 }
 
 export type SyqlQueryParameter =
-  | SyqlValueParameter
-  | SyqlRangeParameter
-  | SyqlGroupParameter;
+  SyqlValueParameter | SyqlRangeParameter | SyqlGroupParameter;
 
 export interface SyqlPredicateParameter {
   readonly name: string;

@@ -83,7 +83,7 @@ set of adapter tests exercises real sockets. The details live in
 
 ```sh
 bun install
-bun run check   # typecheck + lint + test
+bun run check   # typecheck, formatting, dead-code checks, and tests
 ```
 
 Read [`AGENTS.md`](AGENTS.md) before contributing. It contains the rules that

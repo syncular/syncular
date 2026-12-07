@@ -314,103 +314,101 @@ export const conflictScenarios: readonly Scenario[] = [
 
   // §7.2 peer reconciliation while the loser is still in the outbox: a pull
   // gate holds it, in both orders around a sealed commit.
-  ...(['ordinary-first', 'seal-first'] as const).map(
-    (order): Scenario => ({
-      name: `conflict/pending-distinct-id-unique-insert-pull-${order}`,
-      specRefs: ['§7.2', '§8.8'],
-      requires: ['scope-authorization'],
-      server: { schema: UNIQUE_SCHEMA },
-      async run(ctx) {
-        const a = await ctx.newClient({
-          actorId: 'actor-a',
-          clientId: `pending-unique-a-${order}`,
-          schema: UNIQUE_SCHEMA,
-          allowed: P1,
-          retainFailedCommits: true,
-          transportGate: 'pull',
-        });
-        const b = await ctx.newClient({
-          actorId: 'actor-b',
-          clientId: `pending-unique-b-${order}`,
-          schema: UNIQUE_SCHEMA,
-          allowed: P1,
-        });
-        for (const handle of [a, b]) {
-          await handle.api.subscribe(U1);
-          await syncIdle(handle);
-        }
-        const add = (id: string, title: string) =>
-          a.api.mutate([
-            { table: 'tasks', op: 'upsert', values: task(id, 'p1', title) },
-          ]);
-        const ids =
-          order === 'ordinary-first'
-            ? [await add('loser', 'taken'), await add('seal', 'sealed')]
-            : [await add('seal', 'sealed'), await add('loser', 'taken')];
-        const loser = ids[order === 'ordinary-first' ? 0 : 1]!;
-        await b.api.mutate([
-          {
-            table: 'tasks',
-            op: 'upsert',
-            values: task('winner', 'p1', 'taken'),
-          },
+  ...(['ordinary-first', 'seal-first'] as const).map((order): Scenario => ({
+    name: `conflict/pending-distinct-id-unique-insert-pull-${order}`,
+    specRefs: ['§7.2', '§8.8'],
+    requires: ['scope-authorization'],
+    server: { schema: UNIQUE_SCHEMA },
+    async run(ctx) {
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: `pending-unique-a-${order}`,
+        schema: UNIQUE_SCHEMA,
+        allowed: P1,
+        retainFailedCommits: true,
+        transportGate: 'pull',
+      });
+      const b = await ctx.newClient({
+        actorId: 'actor-b',
+        clientId: `pending-unique-b-${order}`,
+        schema: UNIQUE_SCHEMA,
+        allowed: P1,
+      });
+      for (const handle of [a, b]) {
+        await handle.api.subscribe(U1);
+        await syncIdle(handle);
+      }
+      const add = (id: string, title: string) =>
+        a.api.mutate([
+          { table: 'tasks', op: 'upsert', values: task(id, 'p1', title) },
         ]);
-        await syncIdle(b);
-        const ownIds = async () =>
-          (await a.api.readRows('tasks')).map((row) => row.rowId).sort();
-        const serverIds = async () =>
-          (await ctx.server.readRows('tasks')).map((row) => row.rowId).sort();
+      const ids =
+        order === 'ordinary-first'
+          ? [await add('loser', 'taken'), await add('seal', 'sealed')]
+          : [await add('seal', 'sealed'), await add('loser', 'taken')];
+      const loser = ids[order === 'ordinary-first' ? 0 : 1]!;
+      await b.api.mutate([
+        {
+          table: 'tasks',
+          op: 'upsert',
+          values: task('winner', 'p1', 'taken'),
+        },
+      ]);
+      await syncIdle(b);
+      const ownIds = async () =>
+        (await a.api.readRows('tasks')).map((row) => row.rowId).sort();
+      const serverIds = async () =>
+        (await ctx.server.readRows('tasks')).map((row) => row.rowId).sort();
 
-        await syncIdle(a);
-        checkEqual(
-          await ownIds(),
-          ['seal', 'winner'],
-          'the pull lands the winner; the pending loser stays invisible',
-        );
-        checkEqual(
-          await a.api.pendingCommitIds(),
-          ids,
-          'both commits stay pending in order',
-        );
-        checkEqual(await serverIds(), ['winner'], 'a pull sends no write');
+      await syncIdle(a);
+      checkEqual(
+        await ownIds(),
+        ['seal', 'winner'],
+        'the pull lands the winner; the pending loser stays invisible',
+      );
+      checkEqual(
+        await a.api.pendingCommitIds(),
+        ids,
+        'both commits stay pending in order',
+      );
+      checkEqual(await serverIds(), ['winner'], 'a pull sends no write');
 
-        await a.api.setTransportGate({ through: ids[0]! });
-        await syncIdle(a);
-        checkEqual(
-          await serverIds(),
-          order === 'ordinary-first' ? ['winner'] : ['seal', 'winner'],
-          'a bounded push delivers its prefix and nothing after it',
-        );
-        checkEqual(
-          await a.api.pendingCommitIds(),
-          [ids[1]!],
-          'the tail stays pending',
-        );
-        checkEqual(
-          await a.api.transportGate(),
-          'pull',
-          'the gate returns to pull',
-        );
+      await a.api.setTransportGate({ through: ids[0]! });
+      await syncIdle(a);
+      checkEqual(
+        await serverIds(),
+        order === 'ordinary-first' ? ['winner'] : ['seal', 'winner'],
+        'a bounded push delivers its prefix and nothing after it',
+      );
+      checkEqual(
+        await a.api.pendingCommitIds(),
+        [ids[1]!],
+        'the tail stays pending',
+      );
+      checkEqual(
+        await a.api.transportGate(),
+        'pull',
+        'the gate returns to pull',
+      );
 
-        await a.api.setTransportGate('open');
-        await syncIdle(a);
-        checkEqual(await a.api.pendingCommitIds(), [], 'nothing stays pending');
-        checkEqual(
-          (await a.api.commitOutcomes()).find(
-            (row) => row.clientCommitId === loser,
-          )?.status,
-          'rejected',
-          'the server settles the loser',
-        );
-        checkEqual(await serverIds(), ['seal', 'winner'], 'the winner stays');
-        checkEqual(
-          await ownIds(),
-          ['seal', 'winner'],
-          'the settled loser stays outside physical rows',
-        );
-      },
-    }),
-  ),
+      await a.api.setTransportGate('open');
+      await syncIdle(a);
+      checkEqual(await a.api.pendingCommitIds(), [], 'nothing stays pending');
+      checkEqual(
+        (await a.api.commitOutcomes()).find(
+          (row) => row.clientCommitId === loser,
+        )?.status,
+        'rejected',
+        'the server settles the loser',
+      );
+      checkEqual(await serverIds(), ['seal', 'winner'], 'the winner stays');
+      checkEqual(
+        await ownIds(),
+        ['seal', 'winner'],
+        'the settled loser stays outside physical rows',
+      );
+    },
+  })),
 
   {
     name: 'conflict/version-conflict-resolution-paths',
@@ -556,188 +554,184 @@ export const conflictScenarios: readonly Scenario[] = [
   // change and B's later write before the `cached` acknowledgement arrives.
   // Draining `early` removes its layer from the delivered row; a later
   // pending edit rolls back, or resolves, to B's write.
-  ...(['single', 'rollback', 'retained'] as const).map(
-    (variant): Scenario => ({
-      name: `conflict/ack-after-delivery-restores-the-delivered-row-${variant}`,
-      specRefs: ['§7.1', '§7.2'],
-      async run(ctx) {
-        const a = await ctx.newClient({
-          actorId: 'actor-a',
-          clientId: `ack-delivered-a-${variant}`,
-          allowed: P1,
-          retainFailedCommits: variant === 'retained',
-        });
-        await a.api.subscribe(U1);
-        await a.api.mutate([
-          { op: 'upsert', table: 'tasks', values: task('t1', 'p1', 'initial') },
-        ]);
-        await syncIdle(a);
-        const b = await bootstrapped(
-          ctx,
-          'actor-b',
-          `ack-delivered-b-${variant}`,
-        );
+  ...(['single', 'rollback', 'retained'] as const).map((variant): Scenario => ({
+    name: `conflict/ack-after-delivery-restores-the-delivered-row-${variant}`,
+    specRefs: ['§7.1', '§7.2'],
+    async run(ctx) {
+      const a = await ctx.newClient({
+        actorId: 'actor-a',
+        clientId: `ack-delivered-a-${variant}`,
+        allowed: P1,
+        retainFailedCommits: variant === 'retained',
+      });
+      await a.api.subscribe(U1);
+      await a.api.mutate([
+        { op: 'upsert', table: 'tasks', values: task('t1', 'p1', 'initial') },
+      ]);
+      await syncIdle(a);
+      const b = await bootstrapped(
+        ctx,
+        'actor-b',
+        `ack-delivered-b-${variant}`,
+      );
 
-        const early = await a.api.patch('tasks', 't1', { title: 'early' }, 1);
-        a.faults.dropNextResponses = 1;
-        await syncFails(a, 'transport.lost', 'the acknowledgement is lost');
-        await a.api.setTransportGate('pull');
-        const late =
-          variant === 'single'
-            ? undefined
-            : await a.api.patch('tasks', 't1', { title: 'late' }, 1);
-        await syncIdle(b);
-        await b.api.patch('tasks', 't1', { title: 'winner' }, 2);
-        await syncIdle(b);
-        await syncIdle(a);
+      const early = await a.api.patch('tasks', 't1', { title: 'early' }, 1);
+      a.faults.dropNextResponses = 1;
+      await syncFails(a, 'transport.lost', 'the acknowledgement is lost');
+      await a.api.setTransportGate('pull');
+      const late =
+        variant === 'single'
+          ? undefined
+          : await a.api.patch('tasks', 't1', { title: 'late' }, 1);
+      await syncIdle(b);
+      await b.api.patch('tasks', 't1', { title: 'winner' }, 2);
+      await syncIdle(b);
+      await syncIdle(a);
+      checkEqual(
+        await a.api.pendingCommitIds(),
+        late === undefined ? [early] : [early, late],
+        'the pull holds the outbox',
+      );
+
+      await a.api.setTransportGate('open');
+      const report = await syncIdle(a);
+      check(
+        report.applied.includes(early),
+        'the resent commit drains as cached',
+      );
+      checkEqual(await a.api.pendingCommitIds(), [], 'nothing stays pending');
+      if (late !== undefined) {
         checkEqual(
-          await a.api.pendingCommitIds(),
-          late === undefined ? [early] : [early, late],
-          'the pull holds the outbox',
+          (await a.api.commitOutcomes()).find(
+            (row) => row.clientCommitId === late,
+          )?.status,
+          'conflict',
+          'the later edit conflicts with the winner',
         );
-
-        await a.api.setTransportGate('open');
-        const report = await syncIdle(a);
-        check(
-          report.applied.includes(early),
-          'the resent commit drains as cached',
-        );
-        checkEqual(await a.api.pendingCommitIds(), [], 'nothing stays pending');
-        if (late !== undefined) {
-          checkEqual(
-            (await a.api.commitOutcomes()).find(
-              (row) => row.clientCommitId === late,
-            )?.status,
-            'conflict',
-            'the later edit conflicts with the winner',
-          );
-        }
-        if (variant === 'retained') {
-          checkEqual(
-            (await a.api.commitOutcomes())
-              .find((row) => row.clientCommitId === late)
-              ?.retainedRows?.map((row) => [
-                row.serverRow?.title,
-                row.serverVersion,
-              ]),
-            [['winner', 3]],
-            'the retained row names the delivered server row',
-          );
-          await a.api.resolveCommitOutcome(late!, 'resolved_keep_server');
-          checkEqual(
-            (await a.api.commitOutcomes()).find(
-              (row) => row.clientCommitId === late,
-            )?.resolution,
-            'resolved_keep_server',
-            'keep-server resolves the retained edit',
-          );
-        }
+      }
+      if (variant === 'retained') {
         checkEqual(
           (await a.api.commitOutcomes())
-            .filter((row) => row.resolution === 'active')
-            .flatMap((row) => row.retainedRows ?? []),
-          [],
-          'no failed overlay remains',
+            .find((row) => row.clientCommitId === late)
+            ?.retainedRows?.map((row) => [
+              row.serverRow?.title,
+              row.serverVersion,
+            ]),
+          [['winner', 3]],
+          'the retained row names the delivered server row',
         );
+        await a.api.resolveCommitOutcome(late!, 'resolved_keep_server');
         checkEqual(
-          (await a.api.readRows('tasks')).map((row) => [
-            row.rowId,
-            row.values.title,
-            row.version,
-          ]),
-          [['t1', 'winner', 3]],
-          'the replica holds the delivered row',
+          (await a.api.commitOutcomes()).find(
+            (row) => row.clientCommitId === late,
+          )?.resolution,
+          'resolved_keep_server',
+          'keep-server resolves the retained edit',
         );
-        await syncIdle(a);
-        await expectConverged(ctx, 'tasks', [a, b], {
-          variable: 'project_id',
-          values: ['p1'],
-        });
-      },
-    }),
-  ),
+      }
+      checkEqual(
+        (await a.api.commitOutcomes())
+          .filter((row) => row.resolution === 'active')
+          .flatMap((row) => row.retainedRows ?? []),
+        [],
+        'no failed overlay remains',
+      );
+      checkEqual(
+        (await a.api.readRows('tasks')).map((row) => [
+          row.rowId,
+          row.values.title,
+          row.version,
+        ]),
+        [['t1', 'winner', 3]],
+        'the replica holds the delivered row',
+      );
+      await syncIdle(a);
+      await expectConverged(ctx, 'tasks', [a, b], {
+        variable: 'project_id',
+        values: ['p1'],
+      });
+    },
+  })),
 
   // §7.2: a rollback rebuilds the row from the last server-delivered base.
   // B queues an unrelated commit and then its edit of t1; A's write of t1
   // reaches B in the round that drains only the unrelated commit, so the edit
   // conflicts one round later. The variant keeps a later pending patch of t1.
-  ...[false, true].map(
-    (laterEdit): Scenario => ({
-      name: laterEdit
-        ? 'conflict/rollback-replays-later-edit-over-pulled-base'
-        : 'conflict/rollback-restores-pulled-server-base',
-      specRefs: ['§6.5', '§7.1', '§7.2'],
-      async run(ctx) {
-        const a = await bootstrapped(ctx, 'actor-a', 'client-a');
-        await a.api.mutate([
-          { op: 'upsert', table: 'tasks', values: task('t1', 'p1', 'orig') },
-        ]);
-        await syncIdle(a);
-        const b = await ctx.newClient({
-          actorId: 'actor-b',
-          clientId: 'client-b',
-          allowed: P1,
-          limits: { maxPushCommitsPerRequest: 1 },
-        });
-        await b.api.subscribe(U1);
-        await syncIdle(b);
+  ...[false, true].map((laterEdit): Scenario => ({
+    name: laterEdit
+      ? 'conflict/rollback-replays-later-edit-over-pulled-base'
+      : 'conflict/rollback-restores-pulled-server-base',
+    specRefs: ['§6.5', '§7.1', '§7.2'],
+    async run(ctx) {
+      const a = await bootstrapped(ctx, 'actor-a', 'client-a');
+      await a.api.mutate([
+        { op: 'upsert', table: 'tasks', values: task('t1', 'p1', 'orig') },
+      ]);
+      await syncIdle(a);
+      const b = await ctx.newClient({
+        actorId: 'actor-b',
+        clientId: 'client-b',
+        allowed: P1,
+        limits: { maxPushCommitsPerRequest: 1 },
+      });
+      await b.api.subscribe(U1);
+      await syncIdle(b);
 
-        const unrelated = await b.api.mutate([
-          { op: 'upsert', table: 'tasks', values: task('t2', 'p1', 'other') },
-        ]);
-        const edit = await b.api.mutate([
-          {
-            op: 'upsert',
-            table: 'tasks',
-            values: task('t1', 'p1', 'b-edit'),
-            baseVersion: 1,
-          },
-        ]);
-        const later = laterEdit
-          ? await b.api.patch('tasks', 't1', { priority: 5 })
-          : undefined;
-        await a.api.mutate([
-          {
-            op: 'upsert',
-            table: 'tasks',
-            values: task('t1', 'p1', 'theirs'),
-            baseVersion: 1,
-          },
-        ]);
-        await syncIdle(a);
+      const unrelated = await b.api.mutate([
+        { op: 'upsert', table: 'tasks', values: task('t2', 'p1', 'other') },
+      ]);
+      const edit = await b.api.mutate([
+        {
+          op: 'upsert',
+          table: 'tasks',
+          values: task('t1', 'p1', 'b-edit'),
+          baseVersion: 1,
+        },
+      ]);
+      const later = laterEdit
+        ? await b.api.patch('tasks', 't1', { priority: 5 })
+        : undefined;
+      await a.api.mutate([
+        {
+          op: 'upsert',
+          table: 'tasks',
+          values: task('t1', 'p1', 'theirs'),
+          baseVersion: 1,
+        },
+      ]);
+      await syncIdle(a);
 
-        const first = await syncOk(b);
-        checkEqual(first.applied, [unrelated], 'round 1 drains one commit');
-        check(first.commitsApplied > 0, "round 1 pulls A's write");
-        const second = await syncOk(b);
-        checkEqual(second.rejected, [edit], 'round 2 rejects the edit');
-        checkEqual(second.conflicts, 1, 'the edit conflicts');
+      const first = await syncOk(b);
+      checkEqual(first.applied, [unrelated], 'round 1 drains one commit');
+      check(first.commitsApplied > 0, "round 1 pulls A's write");
+      const second = await syncOk(b);
+      checkEqual(second.rejected, [edit], 'round 2 rejects the edit');
+      checkEqual(second.conflicts, 1, 'the edit conflicts');
 
-        const t1 = (await b.api.readRows('tasks')).find(
-          (row) => row.rowId === 't1',
-        );
-        checkEqual(t1?.version, 2, "the local row keeps A's version");
-        checkEqual(
-          t1?.values,
-          task('t1', 'p1', 'theirs', false, laterEdit ? 5 : null),
-          laterEdit
-            ? 'the later pending patch replays over the pulled base'
-            : 'the local row equals the server row',
-        );
-        checkEqual(
-          await b.api.pendingCommitIds(),
-          later === undefined ? [] : [later],
-          'only the later commit stays queued',
-        );
-        await syncIdle(b);
-        await syncIdle(a);
-        await expectConverged(ctx, 'tasks', [a, b], {
-          variable: 'project_id',
-          values: ['p1'],
-        });
-      },
-    }),
-  ),
+      const t1 = (await b.api.readRows('tasks')).find(
+        (row) => row.rowId === 't1',
+      );
+      checkEqual(t1?.version, 2, "the local row keeps A's version");
+      checkEqual(
+        t1?.values,
+        task('t1', 'p1', 'theirs', false, laterEdit ? 5 : null),
+        laterEdit
+          ? 'the later pending patch replays over the pulled base'
+          : 'the local row equals the server row',
+      );
+      checkEqual(
+        await b.api.pendingCommitIds(),
+        later === undefined ? [] : [later],
+        'only the later commit stays queued',
+      );
+      await syncIdle(b);
+      await syncIdle(a);
+      await expectConverged(ctx, 'tasks', [a, b], {
+        variable: 'project_id',
+        values: ['p1'],
+      });
+    },
+  })),
 
   {
     name: 'conflict/insert-race-discloses-winner',

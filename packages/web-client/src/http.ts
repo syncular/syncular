@@ -111,8 +111,7 @@ export type HeaderSource = (
   rejected: Readonly<Record<string, string>> | undefined,
   context: HeaderContext | undefined,
 ) =>
-  | Readonly<Record<string, string>>
-  | Promise<Readonly<Record<string, string>>>;
+  Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
 export interface HttpTransportOptions {
   /**

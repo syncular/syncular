@@ -14,11 +14,7 @@ import type { Pairing } from './driver';
 import { createScenarioContext, type Scenario, ScenarioSkip } from './scenario';
 
 export type ScenarioStatus =
-  | 'pass'
-  | 'fail'
-  | 'expected-fail'
-  | 'unexpected-pass'
-  | 'skipped';
+  'pass' | 'fail' | 'expected-fail' | 'unexpected-pass' | 'skipped';
 
 export interface ScenarioResult {
   readonly name: string;

@@ -190,8 +190,7 @@ export type RegisteredRemoteCommand = {
 };
 
 export type RegisteredRemoteOperation =
-  | RegisteredRemoteQuery
-  | RegisteredRemoteCommand;
+  RegisteredRemoteQuery | RegisteredRemoteCommand;
 
 type RemoteQueryAccess<Params> =
   | { readonly access: 'scoped' }

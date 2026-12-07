@@ -25,8 +25,7 @@ import { syqlRangeEndBind, syqlRangeStartBind } from './syql-semantics';
 import type { SyqlValidatedQuery } from './syql-validator';
 
 export type SyqlLoweringErrorCode =
-  | 'SYQL7001_ENUMERATION_LIMIT'
-  | 'SYQL7002_INTERNAL_LOWERING';
+  'SYQL7001_ENUMERATION_LIMIT' | 'SYQL7002_INTERNAL_LOWERING';
 
 export interface SyqlLoweringOptions {
   readonly backend?: QueryBackend;

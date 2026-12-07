@@ -4,11 +4,11 @@
  *
  * A follower forwards `WorkerApi` calls to the leader's core and receives its
  * events, so every type a forwarded call, result, event or tab message carries
- * is part of the protocol. The fingerprint hashes those declarations, without
- * comments and with whitespace collapsed, together with every type they name
- * (transitively, across the client and core sources) and the worker core's
- * forwarded method list. A change to any of them changes the fingerprint.
- * Never repin a fingerprint without bumping the protocol.
+ * is part of the protocol. The fingerprint hashes those declarations after
+ * normalizing comments, whitespace, and optional leading union bars. It also
+ * hashes the forwarded method list and the transitive type references in
+ * the client and core sources.
+ * Bump the protocol when the forwarded surface changes.
  */
 import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -18,7 +18,7 @@ import { MULTI_TAB_PROTOCOL_VERSION } from '../src/multi-tab';
 const PINNED = {
   protocol: 18,
   fingerprint:
-    '8328f4efdc077f5223c20824ccf5c258bef497aa3f3cfeb785f3f0847235cb7d',
+    '082bb32693201d114b0e561841c59b31570cb895b028ef780feb5b0e89708a4c',
 };
 
 const ROOTS = [
@@ -30,7 +30,7 @@ const ROOTS = [
 
 /**
  * The declaration starting at `start`, up to its closing brace (interface) or
- * its `;` (type alias), without comments and with whitespace collapsed.
+ * its `;` (type alias), with formatting normalized for the fingerprint.
  */
 function declarationAt(
   text: string,
@@ -57,6 +57,7 @@ function declarationAt(
       i = end;
       continue;
     }
+    if (char === '|' && /[=:]\s*$/.test(out)) continue;
     out += char;
     if (char === '{' || char === '(' || char === '[') depth += 1;
     else if (char === '}' || char === ')' || char === ']') {
@@ -120,6 +121,17 @@ function surfaceFingerprint(): { fingerprint: string; types: string[] } {
   hasher.update(methods.replace(/\s+/g, ' '));
   return { fingerprint: hasher.digest('hex'), types };
 }
+
+test('optional leading union bars leave the declaration fingerprint input unchanged', () => {
+  expect(declarationAt("type Result = | 'ready' | 'closed';", 0, false)).toBe(
+    declarationAt("type Result = 'ready' | 'closed';", 0, false),
+  );
+  expect(
+    declarationAt("interface Result { state: | 'ready' | 'closed' }", 0, true),
+  ).toBe(
+    declarationAt("interface Result { state: 'ready' | 'closed' }", 0, true),
+  );
+});
 
 test('the forwarded surface is pinned to MULTI_TAB_PROTOCOL_VERSION', () => {
   const { fingerprint, types } = surfaceFingerprint();

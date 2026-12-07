@@ -666,8 +666,7 @@ export function startSyncWorkerCore(
 
   async function dispatch(message: WorkerCall): Promise<unknown> {
     const method = api[message.method] as
-      | ((...args: unknown[]) => unknown)
-      | undefined;
+      ((...args: unknown[]) => unknown) | undefined;
     if (!Object.hasOwn(api, message.method) || typeof method !== 'function')
       throw new ClientSyncError(
         WORKER_METHOD_UNAVAILABLE_CODE,

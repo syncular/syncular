@@ -83,7 +83,7 @@ export const TASK_COLUMNS: readonly RowColumn[] = [
   { name: 'meta', type: 'json', nullable: true },
 ];
 
-export const DOC_COLUMNS: readonly RowColumn[] = [
+const DOC_COLUMNS: readonly RowColumn[] = [
   { name: 'id', type: 'string', nullable: false },
   { name: 'org_id', type: 'string', nullable: false },
   { name: 'project_id', type: 'string', nullable: false },

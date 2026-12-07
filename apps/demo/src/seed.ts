@@ -23,11 +23,11 @@ import type {
 } from './syncular.generated';
 
 /** 2026-09-01T09:00:00Z: every seeded timestamp is an offset from it. */
-export const SEED_BASE_MS = Date.UTC(2026, 8, 1, 9, 0, 0);
+const SEED_BASE_MS = Date.UTC(2026, 8, 1, 9, 0, 0);
 const HOUR_MS = 60 * 60 * 1000;
 
 export const BOARD_COLUMNS = ['backlog', 'doing', 'review', 'done'] as const;
-export type BoardColumn = (typeof BOARD_COLUMNS)[number];
+type BoardColumn = (typeof BOARD_COLUMNS)[number];
 
 /** The people behind the memberships; `id` is `members.user_id`. */
 export const PEOPLE = [

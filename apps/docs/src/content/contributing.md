@@ -9,7 +9,7 @@ reference for the docs site. Syncular is developed on
 ::meta{for="Contributors and docs authors" time="10 minutes"}
 
 :::terms
-- **The gate**: `bun run check`: typecheck, lint and format, unused-code check, and tests. The pre-push hook and CI run it.
+- **The gate**. Run `bun run check` for typechecking, formatting, dead-code analysis, and tests. The pre-push hook and CI run it. Use `bun fmt` to format source and `bun run fallow` to check for dead code.
 - **Catalog scenario**: A conformance scenario in `packages/conformance/src/catalog/` that both cores must pass.
 - **Directive**: A `:::name` block or `::name` line in docs markdown that the build turns into a component.
 :::

@@ -1,3 +1,27 @@
 [install]
 # Delay newly published package versions to reduce exposure to supply-chain attacks.
 minimumReleaseAge = 259200 # 3 days in seconds
+
+[fmt]
+tabWidth = 2
+printWidth = 80
+singleQuote = true
+trailingComma = "all"
+semi = true
+arrowParens = "always"
+ignorePatterns = [
+  "**/*.d.ts",
+  "**/*.generated.ts",
+  "**/*.queries.ts",
+  "*.json",
+  "*.jsonc",
+  "*.md",
+  "*.yml",
+  "*.yaml",
+  "*.css",
+  "*.html",
+  "*.toml",
+  "*.toml.example",
+  "target/",
+  ".claude/",
+]

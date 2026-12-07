@@ -2042,8 +2042,7 @@ class Validator {
           )
           .map((scope) => {
             const fixed = byVariable.get(scope.variable) as
-              | InferredScope
-              | undefined;
+              InferredScope | undefined;
             if (
               fixed === undefined ||
               fixed.operator !== 'equal' ||

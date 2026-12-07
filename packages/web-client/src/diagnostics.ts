@@ -13,15 +13,9 @@ export const MAX_DIAGNOSTIC_DOMAINS = 256;
 export const MAX_DIAGNOSTIC_QUERY_FAILURES = 256;
 
 export type ClientDiagnosticsHostKind =
-  | 'direct'
-  | 'worker'
-  | 'tauri'
-  | 'react-native';
+  'direct' | 'worker' | 'tauri' | 'react-native';
 export type ClientDiagnosticsHostRole =
-  | 'single'
-  | 'leader'
-  | 'follower'
-  | 'unknown';
+  'single' | 'leader' | 'follower' | 'unknown';
 export type ClientDiagnosticsConnectivity = 'online' | 'offline' | 'unknown';
 /** Bounded transport classification shared by progress and diagnostics (§1.8). */
 export type TransportCauseKind =

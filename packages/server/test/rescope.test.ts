@@ -234,8 +234,7 @@ describe('explicit rescope (§2.2)', () => {
     t.scopes.value = { project_id: ['p1'] };
 
     let seen:
-      | ReadonlyMap<string, Readonly<Record<string, RowValue>>>
-      | undefined;
+      ReadonlyMap<string, Readonly<Record<string, RowValue>>> | undefined;
     type EmptyInput = Readonly<Record<string, never>>;
     const read = registerRemoteCommand<EmptyInput>(
       remoteCommand<EmptyInput>('test-batch-read'),

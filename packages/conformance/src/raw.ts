@@ -183,12 +183,10 @@ export function rawPull(
     }),
     ...(overrides?.travel === false
       ? []
-      : units.map(
-          (unit): RequestFrame => ({
-            type: 'UNIT',
-            scopes: { ...unit.scopes },
-          }),
-        )),
+      : units.map((unit): RequestFrame => ({
+          type: 'UNIT',
+          scopes: { ...unit.scopes },
+        }))),
     ...units.flatMap((unit): RequestFrame[] =>
       unit.cursor === undefined
         ? []

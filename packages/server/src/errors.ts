@@ -412,12 +412,7 @@ export function segmentStoreFailure(
 
 /** The adapter surface that caught an exception reported through `onError`. */
 export type SyncularErrorRoute =
-  | 'sync'
-  | 'operations'
-  | 'segments'
-  | 'blobs'
-  | 'admin'
-  | 'realtime';
+  'sync' | 'operations' | 'segments' | 'blobs' | 'admin' | 'realtime';
 
 /**
  * Host error reporting: receives every exception that is not a `SyncError`

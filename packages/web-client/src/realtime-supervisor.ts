@@ -17,8 +17,7 @@ export interface RealtimeSupervisorClient {
     options?: number | { readonly [HOST_DRIVE]?: true },
   ): unknown | Promise<unknown>;
   diagnosticsSnapshot():
-    | ClientDiagnosticsSnapshot
-    | Promise<ClientDiagnosticsSnapshot>;
+    ClientDiagnosticsSnapshot | Promise<ClientDiagnosticsSnapshot>;
   onDiagnostics(listener: ClientDiagnosticsListener): () => void;
   close(): void | Promise<void>;
   /** §8.4: a native host that runs its own drives holds them in `background`. */
@@ -31,9 +30,7 @@ export interface RealtimeSupervisorSignal<State> {
 }
 
 export type RealtimeSupervisorLifecycleState =
-  | 'active'
-  | 'background'
-  | 'unknown';
+  'active' | 'background' | 'unknown';
 export type RealtimeSupervisorProtectionState = SecurityLifecycle | 'unknown';
 type RealtimeSuspendedPhase = 'offline' | 'background' | 'protected';
 
@@ -63,8 +60,7 @@ export interface RealtimeSupervisorSnapshot {
 
 /** SPEC §10.3: client-local supervisor failures, never on the wire. */
 export type RealtimeSupervisorFailureCode =
-  | 'realtime.diagnostics_unavailable'
-  | 'realtime.cleanup_failed';
+  'realtime.diagnostics_unavailable' | 'realtime.cleanup_failed';
 
 export interface RealtimeSupervisorOptions {
   /**
@@ -130,8 +126,7 @@ interface RealtimeSupervisorAttachment {
 
 function attachment(client: object): RealtimeSupervisorAttachment | undefined {
   const candidate = Reflect.get(client, REALTIME_SUPERVISOR_KEY) as
-    | Partial<RealtimeSupervisorAttachment>
-    | undefined;
+    Partial<RealtimeSupervisorAttachment> | undefined;
   if (candidate?.version === 1 && candidate.supervisor) {
     return candidate as RealtimeSupervisorAttachment;
   }

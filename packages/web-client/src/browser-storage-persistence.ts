@@ -9,10 +9,7 @@ export type BrowserStoragePersistence =
   | {
       readonly state: 'best-effort';
       readonly reason:
-        | 'not-granted'
-        | 'unavailable'
-        | 'check-failed'
-        | 'request-failed';
+        'not-granted' | 'unavailable' | 'check-failed' | 'request-failed';
     };
 
 /** Check whether the current origin is protected from automatic eviction. */

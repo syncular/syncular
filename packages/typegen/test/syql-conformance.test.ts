@@ -38,12 +38,7 @@ interface DiagnosticFixture {
 }
 
 type FamilyKind =
-  | 'lexical'
-  | 'syntax'
-  | 'semantic'
-  | 'lowering'
-  | 'formatter'
-  | 'emitter';
+  'lexical' | 'syntax' | 'semantic' | 'lowering' | 'formatter' | 'emitter';
 
 interface Manifest {
   readonly $schema: string;

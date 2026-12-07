@@ -75,8 +75,6 @@ const SYNC_SCHEMA: ServerSchema = {
     },
   ],
 };
-
-// oxlint-disable-next-line typescript/no-explicit-any -- driver handle is dynamic.
 function queryableOver(handle: any): PgQueryable {
   return {
     async query<Row = Record<string, unknown>>(
@@ -93,13 +91,11 @@ function queryableOver(handle: any): PgQueryable {
 }
 
 /** A `PgExecutor` over Bun.sql — the production-shape adapter (README). */
-// oxlint-disable-next-line typescript/no-explicit-any -- driver handle is dynamic.
 function bunSqlExecutor(sql: any): PgExecutor {
   const q = queryableOver(sql);
   return {
     query: q.query,
     async transaction<T>(fn: (client: PgQueryable) => Promise<T>): Promise<T> {
-      // oxlint-disable-next-line typescript/no-explicit-any -- dynamic tx handle.
       return sql.begin(async (tx: any) => fn(queryableOver(tx)));
     },
     async close() {
@@ -109,7 +105,6 @@ function bunSqlExecutor(sql: any): PgExecutor {
 }
 
 gate('Postgres fanout integration (SYNCULAR_PG_URL)', () => {
-  // oxlint-disable-next-line typescript/no-explicit-any -- dynamic Bun.sql handles.
   const handles: any[] = [];
   let admin: InstanceType<NonNullable<typeof BunSQL>>;
   beforeAll(async () => {
@@ -602,11 +597,9 @@ gate('Postgres fanout integration (SYNCULAR_PG_URL)', () => {
 
     const conn: PgNotificationConnection = {
       async listen(channel, handler, onListen) {
-        // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql listen shape.
         await (listenSql as any).listen(channel, handler, onListen);
       },
       async notify(channel, payload) {
-        // oxlint-disable-next-line typescript/no-explicit-any -- unsafe param call.
         await (notifySql as any).unsafe('SELECT pg_notify($1, $2)', [
           channel,
           payload,
@@ -634,7 +627,6 @@ gate('Postgres fanout integration (SYNCULAR_PG_URL)', () => {
     );
     handles.push(listenSql, adminSql);
     const run = (sql: string, params: unknown[] = []) =>
-      // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql unsafe.
       (adminSql as any).unsafe(sql, params);
 
     const caughtUp = Promise.withResolvers<WakeReason>();
@@ -649,7 +641,6 @@ gate('Postgres fanout integration (SYNCULAR_PG_URL)', () => {
     };
     const conn: PgNotificationConnection = {
       async listen(channel, handler, onListen) {
-        // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql listen shape.
         await (listenSql as any).listen(channel, handler, onListen);
       },
       async notify(channel, payload) {
@@ -776,7 +767,6 @@ gate('Postgres fanout integration (SYNCULAR_PG_URL)', () => {
 gate(
   'Postgres push-transaction authority reads on a one-connection pool (SYNCULAR_PG_URL)',
   () => {
-    // oxlint-disable-next-line typescript/no-explicit-any -- dynamic Bun.sql handles.
     const handles: any[] = [];
     afterAll(async () => {
       for (const h of handles) await h.end?.().catch(() => {});
@@ -843,11 +833,9 @@ gate(
       );
       handles.push(admin);
       const database = `authq_${crypto.randomUUID().replaceAll('-', '')}`;
-      // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql unsafe.
       await (admin as any).unsafe(`CREATE DATABASE ${database}`);
       const url = new URL(PG_URL as string);
       url.pathname = `/${database}`;
-      // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql options.
       const pool = new (BunSQL as new (options: any) => unknown)({
         url: url.toString(),
         max: 1,
@@ -956,9 +944,7 @@ gate(
           results: [{ code: 'app.not_editor' }],
         },
       );
-      // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql handle.
       await (pool as any).end();
-      // oxlint-disable-next-line typescript/no-explicit-any -- Bun.sql unsafe.
       await (admin as any).unsafe(`DROP DATABASE ${database}`);
     });
   },

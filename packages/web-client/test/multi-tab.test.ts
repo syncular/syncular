@@ -1394,7 +1394,6 @@ test('stale-epoch replies from a dead leader are discarded', async () => {
   };
   const events: unknown[] = [];
   const link = new FollowerLink({
-    // oxlint-disable-next-line typescript/no-explicit-any -- minimal channel stub
     channel: channel as any,
     fromId: 'f',
     identity: ID,
@@ -1470,7 +1469,6 @@ test('waitUntilBound resolves on announce and rejects on bind timeout', async ()
     close: noop,
   };
   const link = new FollowerLink({
-    // oxlint-disable-next-line typescript/no-explicit-any -- minimal channel stub
     channel: channel as any,
     fromId: 'f',
     identity: ID,
@@ -1491,7 +1489,6 @@ test('waitUntilBound resolves on announce and rejects on bind timeout', async ()
 
   // A link that never hears an announce rejects loudly at the deadline.
   const lonely = new FollowerLink({
-    // oxlint-disable-next-line typescript/no-explicit-any -- minimal channel stub
     channel: { ...channel, addEventListener: noop } as any,
     fromId: 'g',
     identity: ID,
@@ -1516,7 +1513,6 @@ test('a follower call times out loudly when no leader answers', async () => {
     close: noop,
   };
   const link = new FollowerLink({
-    // oxlint-disable-next-line typescript/no-explicit-any -- minimal channel stub
     channel: channel as any,
     fromId: 'f',
     identity: ID,

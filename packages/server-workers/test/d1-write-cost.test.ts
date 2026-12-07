@@ -423,13 +423,11 @@ test('a pull over more units than a D1 compound SELECT holds reads one live sect
         request([
           { ...PULL_HEADER, registrationDigest: registrationDigest(units) },
           ...units.map((scopes): RequestFrame => ({ type: 'UNIT', scopes })),
-          ...units.map(
-            (scopes): RequestFrame => ({
-              type: 'PROGRESS',
-              id: unitId(scopes),
-              cursor: 0,
-            }),
-          ),
+          ...units.map((scopes): RequestFrame => ({
+            type: 'PROGRESS',
+            id: unitId(scopes),
+            cursor: 0,
+          })),
         ]),
         scoped,
       ),

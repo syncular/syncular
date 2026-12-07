@@ -66,8 +66,7 @@ export interface SqliteImageInput {
   readonly maxBytes: number;
   /** The range's rows in row order, from its start to the table's end. */
   readonly rowBatches:
-    | AsyncIterable<readonly StoredRow[]>
-    | Iterable<readonly StoredRow[]>;
+    AsyncIterable<readonly StoredRow[]> | Iterable<readonly StoredRow[]>;
 }
 
 /**
@@ -119,9 +118,8 @@ export async function writeSqliteImage(
     `INSERT INTO ${quoteIdent(table.name)} (${names.join(', ')})
      VALUES (${names.map(() => '?').join(', ')})`,
   );
-  const pageSize = db
-    .query<{ page_size: number }>('PRAGMA page_size')
-    .get()!.page_size;
+  const pageSize = db.query<{ page_size: number }>('PRAGMA page_size').get()!
+    .page_size;
   const pageCount = db.query<{ page_count: number }>('PRAGMA page_count');
   db.exec('BEGIN');
   try {

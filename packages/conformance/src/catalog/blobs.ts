@@ -742,131 +742,129 @@ export const blobScenarios: readonly Scenario[] = [
     },
   },
 
-  ...(['body', 'metadata'] as const).map(
-    (fault): Scenario => ({
-      name: `blobs/upload-prefix-${fault}-failure`,
-      requires: ['blobs', 'blob-presign'],
-      specRefs: ['§5.9.7'],
-      server: BLOB_SERVER,
-      async run(ctx) {
-        await ctx.server.setBlobPresign?.(true);
-        const owner = await ctx.newClient({
-          actorId: 'owner',
-          clientId: 'owner',
-          schema: BLOB_SCHEMA,
-          allowed: P1,
-          nowMs: DEFAULT_NOW_MS,
-          limits: { blobCacheMaxBytes: 1 },
-        });
-        const api = owner.api;
-        check(
-          api.uploadBlob !== undefined &&
-            api.executeStorageSql !== undefined &&
-            api.querySnapshot !== undefined,
-          'blob storage surfaces exist',
-        );
-        await api.subscribe(U1);
-        await syncIdle(owner);
-        const first = await api.uploadBlob(bytesOf('good'), {
-          mediaType: 'text/plain',
-        });
-        const second = await api.uploadBlob(bytesOf('bad!'), {
-          mediaType: 'text/plain',
-        });
-        const commit = await api.mutate([
-          {
-            op: 'upsert',
-            table: 'attachments',
-            values: attachmentRow('first', 'p1', first),
-          },
-          {
-            op: 'upsert',
-            table: 'attachments',
-            values: attachmentRow('second', 'p1', second),
-          },
-        ]);
-        await api.executeStorageSql(
-          'CREATE TABLE saved_prefix AS SELECT * FROM _syncular_blobs',
-        );
-        await api.executeStorageSql(
-          "UPDATE _syncular_blob_uploads SET created_at_ms = CASE WHEN blob_id = (SELECT blob_id FROM _syncular_blobs WHERE bytes = CAST('good' AS BLOB)) THEN 1 ELSE 2 END",
-        );
-        await api.executeStorageSql(
-          fault === 'body'
-            ? "UPDATE _syncular_blobs SET bytes = zeroblob(byte_length) WHERE bytes = CAST('bad!' AS BLOB)"
-            : "UPDATE _syncular_blob_uploads SET media_type = x'ff' WHERE created_at_ms = 2",
-        );
-        const requests = owner.sentRequests.length;
-        const result = await api.sync();
-        check(!result.ok, 'later corruption fails the round');
-        checkEqual(
-          result.errorCode,
-          'sync.local_corrupt',
-          'corrupt queued data has a local code',
-        );
-        checkEqual(
-          await api.pendingCommitIds(),
-          [commit],
-          'entire original commit remains pending',
-        );
-        checkEqual(
-          owner.sentRequests.length,
-          requests,
-          'no partial metadata push',
-        );
-        checkEqual(
-          owner.blobDirectPuts.length,
-          fault === 'body' ? 1 : 0,
-          'metadata validates before transfers; body failure preserves successful prefix',
-        );
-        await api.uploadBlob(bytesOf('pressure'));
-        checkEqual(
-          (
-            await api.querySnapshot(
-              "SELECT count(*) AS n FROM _syncular_blobs WHERE bytes = CAST('good' AS BLOB)",
-            )
-          ).rows,
-          [{ n: 1 }],
-          'cache trimming preserves the uploaded body required by the pending commit',
-        );
-        checkEqual(
-          (
-            await api.querySnapshot(
-              'SELECT count(*) AS n FROM (SELECT blob_id FROM _syncular_blob_uploads UNION SELECT blob_id FROM _syncular_blob_commit_refs)',
-            )
-          ).rows,
-          [{ n: 3 }],
-          'byte delivery alone does not release a pending commit pin',
-        );
-        await api.executeStorageSql(
-          'UPDATE _syncular_blobs SET bytes = (SELECT bytes FROM saved_prefix WHERE saved_prefix.blob_id = _syncular_blobs.blob_id) WHERE blob_id IN (SELECT blob_id FROM saved_prefix)',
-        );
-        await api.executeStorageSql(
-          "UPDATE _syncular_blobs SET media_type = 'text/plain'",
-        );
-        await api.executeStorageSql(
-          "UPDATE _syncular_blob_uploads SET media_type = 'text/plain'",
-        );
-        const retried = await api.sync();
-        check(retried.ok, 'repaired prefix retry succeeds');
-        checkEqual(
-          retried.report.applied,
-          [commit],
-          'original commit is acknowledged once',
-        );
-        checkEqual(
-          await api.pendingCommitIds(),
-          [],
-          'acknowledgement drains original commit',
-        );
-        checkEqual(
-          owner.blobDirectPuts.length,
-          3,
-          'retry does not transfer the successful prefix twice',
-        );
-      },
-    }),
-  ),
+  ...(['body', 'metadata'] as const).map((fault): Scenario => ({
+    name: `blobs/upload-prefix-${fault}-failure`,
+    requires: ['blobs', 'blob-presign'],
+    specRefs: ['§5.9.7'],
+    server: BLOB_SERVER,
+    async run(ctx) {
+      await ctx.server.setBlobPresign?.(true);
+      const owner = await ctx.newClient({
+        actorId: 'owner',
+        clientId: 'owner',
+        schema: BLOB_SCHEMA,
+        allowed: P1,
+        nowMs: DEFAULT_NOW_MS,
+        limits: { blobCacheMaxBytes: 1 },
+      });
+      const api = owner.api;
+      check(
+        api.uploadBlob !== undefined &&
+          api.executeStorageSql !== undefined &&
+          api.querySnapshot !== undefined,
+        'blob storage surfaces exist',
+      );
+      await api.subscribe(U1);
+      await syncIdle(owner);
+      const first = await api.uploadBlob(bytesOf('good'), {
+        mediaType: 'text/plain',
+      });
+      const second = await api.uploadBlob(bytesOf('bad!'), {
+        mediaType: 'text/plain',
+      });
+      const commit = await api.mutate([
+        {
+          op: 'upsert',
+          table: 'attachments',
+          values: attachmentRow('first', 'p1', first),
+        },
+        {
+          op: 'upsert',
+          table: 'attachments',
+          values: attachmentRow('second', 'p1', second),
+        },
+      ]);
+      await api.executeStorageSql(
+        'CREATE TABLE saved_prefix AS SELECT * FROM _syncular_blobs',
+      );
+      await api.executeStorageSql(
+        "UPDATE _syncular_blob_uploads SET created_at_ms = CASE WHEN blob_id = (SELECT blob_id FROM _syncular_blobs WHERE bytes = CAST('good' AS BLOB)) THEN 1 ELSE 2 END",
+      );
+      await api.executeStorageSql(
+        fault === 'body'
+          ? "UPDATE _syncular_blobs SET bytes = zeroblob(byte_length) WHERE bytes = CAST('bad!' AS BLOB)"
+          : "UPDATE _syncular_blob_uploads SET media_type = x'ff' WHERE created_at_ms = 2",
+      );
+      const requests = owner.sentRequests.length;
+      const result = await api.sync();
+      check(!result.ok, 'later corruption fails the round');
+      checkEqual(
+        result.errorCode,
+        'sync.local_corrupt',
+        'corrupt queued data has a local code',
+      );
+      checkEqual(
+        await api.pendingCommitIds(),
+        [commit],
+        'entire original commit remains pending',
+      );
+      checkEqual(
+        owner.sentRequests.length,
+        requests,
+        'no partial metadata push',
+      );
+      checkEqual(
+        owner.blobDirectPuts.length,
+        fault === 'body' ? 1 : 0,
+        'metadata validates before transfers; body failure preserves successful prefix',
+      );
+      await api.uploadBlob(bytesOf('pressure'));
+      checkEqual(
+        (
+          await api.querySnapshot(
+            "SELECT count(*) AS n FROM _syncular_blobs WHERE bytes = CAST('good' AS BLOB)",
+          )
+        ).rows,
+        [{ n: 1 }],
+        'cache trimming preserves the uploaded body required by the pending commit',
+      );
+      checkEqual(
+        (
+          await api.querySnapshot(
+            'SELECT count(*) AS n FROM (SELECT blob_id FROM _syncular_blob_uploads UNION SELECT blob_id FROM _syncular_blob_commit_refs)',
+          )
+        ).rows,
+        [{ n: 3 }],
+        'byte delivery alone does not release a pending commit pin',
+      );
+      await api.executeStorageSql(
+        'UPDATE _syncular_blobs SET bytes = (SELECT bytes FROM saved_prefix WHERE saved_prefix.blob_id = _syncular_blobs.blob_id) WHERE blob_id IN (SELECT blob_id FROM saved_prefix)',
+      );
+      await api.executeStorageSql(
+        "UPDATE _syncular_blobs SET media_type = 'text/plain'",
+      );
+      await api.executeStorageSql(
+        "UPDATE _syncular_blob_uploads SET media_type = 'text/plain'",
+      );
+      const retried = await api.sync();
+      check(retried.ok, 'repaired prefix retry succeeds');
+      checkEqual(
+        retried.report.applied,
+        [commit],
+        'original commit is acknowledged once',
+      );
+      checkEqual(
+        await api.pendingCommitIds(),
+        [],
+        'acknowledgement drains original commit',
+      );
+      checkEqual(
+        owner.blobDirectPuts.length,
+        3,
+        'retry does not transfer the successful prefix twice',
+      );
+    },
+  })),
 
   ...(
     [
@@ -879,304 +877,289 @@ export const blobScenarios: readonly Scenario[] = [
       'pin-delete',
     ] as const
   ).flatMap((fault) =>
-    [false, true].map(
-      (present): Scenario => ({
-        name: `blobs/upload-storage-failure-${fault}-${present ? 'present' : 'absent'}`,
-        requires: ['blobs', 'blob-presign'],
-        specRefs: ['§5.9.7'],
-        server: BLOB_SERVER,
-        async run(ctx) {
-          await ctx.server.setBlobPresign?.(true);
-          const owner = await ctx.newClient({
-            actorId: 'owner',
-            clientId: 'owner',
-            schema: BLOB_SCHEMA,
-            allowed: P1,
-            nowMs: DEFAULT_NOW_MS,
-          });
-          const api = owner.api;
-          check(
-            api.executeStorageSql !== undefined &&
-              api.querySnapshot !== undefined &&
-              api.uploadBlob !== undefined &&
-              api.fetchBlob !== undefined &&
-              api.recreateWithSchema !== undefined,
-            'storage fault surfaces are required',
-          );
-          await api.subscribe(U1);
-          await syncIdle(owner);
-          const bytes = bytesOf('durable upload');
-          const ref = await api.uploadBlob(bytes, { mediaType: 'text/plain' });
-          if (present) {
-            await api.mutate([
-              {
-                op: 'upsert',
-                table: 'attachments',
-                values: attachmentRow('existing', 'p1', ref),
-              },
-            ]);
-            await syncIdle(owner);
-            await api.uploadBlob(bytes, { mediaType: 'text/plain' });
-          }
-          const commit = await api.mutate([
+    [false, true].map((present): Scenario => ({
+      name: `blobs/upload-storage-failure-${fault}-${present ? 'present' : 'absent'}`,
+      requires: ['blobs', 'blob-presign'],
+      specRefs: ['§5.9.7'],
+      server: BLOB_SERVER,
+      async run(ctx) {
+        await ctx.server.setBlobPresign?.(true);
+        const owner = await ctx.newClient({
+          actorId: 'owner',
+          clientId: 'owner',
+          schema: BLOB_SCHEMA,
+          allowed: P1,
+          nowMs: DEFAULT_NOW_MS,
+        });
+        const api = owner.api;
+        check(
+          api.executeStorageSql !== undefined &&
+            api.querySnapshot !== undefined &&
+            api.uploadBlob !== undefined &&
+            api.fetchBlob !== undefined &&
+            api.recreateWithSchema !== undefined,
+          'storage fault surfaces are required',
+        );
+        await api.subscribe(U1);
+        await syncIdle(owner);
+        const bytes = bytesOf('durable upload');
+        const ref = await api.uploadBlob(bytes, { mediaType: 'text/plain' });
+        if (present) {
+          await api.mutate([
             {
               op: 'upsert',
               table: 'attachments',
-              values: attachmentRow('pending', 'p1', ref),
+              values: attachmentRow('existing', 'p1', ref),
             },
           ]);
+          await syncIdle(owner);
+          await api.uploadBlob(bytes, { mediaType: 'text/plain' });
+        }
+        const commit = await api.mutate([
+          {
+            op: 'upsert',
+            table: 'attachments',
+            values: attachmentRow('pending', 'p1', ref),
+          },
+        ]);
+        await api.executeStorageSql(
+          'CREATE TABLE saved_bodies AS SELECT * FROM _syncular_blobs',
+        );
+        await api.executeStorageSql(
+          {
+            missing: 'DELETE FROM _syncular_blobs',
+            'body-type':
+              "UPDATE _syncular_blobs SET bytes = 'invalid body type'",
+            length: 'UPDATE _syncular_blobs SET byte_length = byte_length + 1',
+            hash: 'UPDATE _syncular_blobs SET bytes = zeroblob(byte_length)',
+            'pin-metadata':
+              "UPDATE _syncular_blob_uploads SET media_type = x'ff'",
+            read: 'ALTER TABLE _syncular_blobs RENAME TO unavailable_bodies',
+            'pin-delete':
+              "CREATE TRIGGER fail_pin_delete BEFORE DELETE ON _syncular_blob_uploads BEGIN SELECT RAISE(ABORT, 'injected pin deletion failure'); END",
+          }[fault],
+        );
+        const pins = (
+          await api.querySnapshot('SELECT * FROM _syncular_blob_commit_refs')
+        ).rows;
+        const requests = owner.sentRequests.length;
+        const result = await api.sync();
+        checkEqual(
+          await api.pendingCommitIds(),
+          [commit],
+          'original commit remains pending',
+        );
+        check(!result.ok, 'storage fault must fail the round');
+        if (fault !== 'read' && fault !== 'pin-delete')
+          checkEqual(
+            result.errorCode,
+            'sync.local_corrupt',
+            'corrupt pending data has a stable local code',
+          );
+        checkEqual(
+          owner.sentRequests.length,
+          requests,
+          'storage failure prevents metadata push',
+        );
+        checkEqual(
+          await api.rejections(),
+          [],
+          'local failure is not a server rejection',
+        );
+        checkEqual(
+          (await api.querySnapshot('SELECT * FROM _syncular_blob_commit_refs'))
+            .rows,
+          pins,
+          'affected commit dependency survives',
+        );
+        if (fault === 'read')
           await api.executeStorageSql(
-            'CREATE TABLE saved_bodies AS SELECT * FROM _syncular_blobs',
+            'ALTER TABLE unavailable_bodies RENAME TO _syncular_blobs',
           );
+        if (fault === 'pin-delete')
+          await api.executeStorageSql('DROP TRIGGER fail_pin_delete');
+        if (fault === 'pin-metadata')
           await api.executeStorageSql(
-            {
-              missing: 'DELETE FROM _syncular_blobs',
-              'body-type':
-                "UPDATE _syncular_blobs SET bytes = 'invalid body type'",
-              length:
-                'UPDATE _syncular_blobs SET byte_length = byte_length + 1',
-              hash: 'UPDATE _syncular_blobs SET bytes = zeroblob(byte_length)',
-              'pin-metadata':
-                "UPDATE _syncular_blob_uploads SET media_type = x'ff'",
-              read: 'ALTER TABLE _syncular_blobs RENAME TO unavailable_bodies',
-              'pin-delete':
-                "CREATE TRIGGER fail_pin_delete BEFORE DELETE ON _syncular_blob_uploads BEGIN SELECT RAISE(ABORT, 'injected pin deletion failure'); END",
-            }[fault],
+            "UPDATE _syncular_blob_uploads SET media_type = 'text/plain'",
           );
-          const pins = (
-            await api.querySnapshot('SELECT * FROM _syncular_blob_commit_refs')
-          ).rows;
-          const requests = owner.sentRequests.length;
-          const result = await api.sync();
-          checkEqual(
-            await api.pendingCommitIds(),
-            [commit],
-            'original commit remains pending',
-          );
-          check(!result.ok, 'storage fault must fail the round');
-          if (fault !== 'read' && fault !== 'pin-delete')
-            checkEqual(
-              result.errorCode,
-              'sync.local_corrupt',
-              'corrupt pending data has a stable local code',
-            );
-          checkEqual(
-            owner.sentRequests.length,
-            requests,
-            'storage failure prevents metadata push',
-          );
-          checkEqual(
-            await api.rejections(),
-            [],
-            'local failure is not a server rejection',
-          );
-          checkEqual(
-            (
-              await api.querySnapshot(
-                'SELECT * FROM _syncular_blob_commit_refs',
-              )
-            ).rows,
-            pins,
-            'affected commit dependency survives',
-          );
-          if (fault === 'read')
-            await api.executeStorageSql(
-              'ALTER TABLE unavailable_bodies RENAME TO _syncular_blobs',
-            );
-          if (fault === 'pin-delete')
-            await api.executeStorageSql('DROP TRIGGER fail_pin_delete');
-          if (fault === 'pin-metadata')
-            await api.executeStorageSql(
-              "UPDATE _syncular_blob_uploads SET media_type = 'text/plain'",
-            );
-          await api.executeStorageSql('DELETE FROM _syncular_blobs');
-          await api.executeStorageSql(
-            'INSERT INTO _syncular_blobs SELECT * FROM saved_bodies',
-          );
-          const reopened = await api.recreateWithSchema(BLOB_SCHEMA);
-          checkEqual(
-            await reopened.pendingCommitIds(),
-            [commit],
-            'recreated core retains the original commit',
-          );
-          const retried = await reopened.sync();
-          check(retried.ok, 'retry succeeds after storage repair');
-          checkEqual(
-            retried.report.applied,
-            [commit],
-            'retry acknowledges the original commit',
-          );
-          checkEqual(
-            await reopened.pendingCommitIds(),
-            [],
-            'only the successful retry drains the commit',
-          );
-          check(
-            reopened.fetchBlob !== undefined &&
-              reopened.querySnapshot !== undefined,
-            'recreated blob surface exists',
-          );
-          checkEqual(
-            decode(await reopened.fetchBlob(ref)),
-            'durable upload',
-            'repaired bytes remain intact',
-          );
-          checkEqual(
-            (
-              await reopened.querySnapshot(
-                'SELECT * FROM _syncular_blob_uploads',
-              )
-            ).rows,
-            [],
-            'successful retry clears the upload pin',
-          );
-        },
-      }),
-    ),
+        await api.executeStorageSql('DELETE FROM _syncular_blobs');
+        await api.executeStorageSql(
+          'INSERT INTO _syncular_blobs SELECT * FROM saved_bodies',
+        );
+        const reopened = await api.recreateWithSchema(BLOB_SCHEMA);
+        checkEqual(
+          await reopened.pendingCommitIds(),
+          [commit],
+          'recreated core retains the original commit',
+        );
+        const retried = await reopened.sync();
+        check(retried.ok, 'retry succeeds after storage repair');
+        checkEqual(
+          retried.report.applied,
+          [commit],
+          'retry acknowledges the original commit',
+        );
+        checkEqual(
+          await reopened.pendingCommitIds(),
+          [],
+          'only the successful retry drains the commit',
+        );
+        check(
+          reopened.fetchBlob !== undefined &&
+            reopened.querySnapshot !== undefined,
+          'recreated blob surface exists',
+        );
+        checkEqual(
+          decode(await reopened.fetchBlob(ref)),
+          'durable upload',
+          'repaired bytes remain intact',
+        );
+        checkEqual(
+          (await reopened.querySnapshot('SELECT * FROM _syncular_blob_uploads'))
+            .rows,
+          [],
+          'successful retry clears the upload pin',
+        );
+      },
+    })),
   ),
   ...(['body', 'pin', 'commit'] as const).flatMap((fault) =>
-    (['absent', 'cached', 'pinned'] as const).map(
-      (state): Scenario => ({
-        name: `blobs/stage-failure-${fault}-${state}`,
-        requires: ['blobs'],
-        specRefs: ['§5.9.7'],
-        server: BLOB_SERVER,
-        async run(ctx) {
-          const owner = await ctx.newClient({
-            actorId: 'owner',
-            clientId: 'owner',
-            schema: BLOB_SCHEMA,
-            allowed: P1,
-            limits: { blobCacheMaxBytes: 1 },
+    (['absent', 'cached', 'pinned'] as const).map((state): Scenario => ({
+      name: `blobs/stage-failure-${fault}-${state}`,
+      requires: ['blobs'],
+      specRefs: ['§5.9.7'],
+      server: BLOB_SERVER,
+      async run(ctx) {
+        const owner = await ctx.newClient({
+          actorId: 'owner',
+          clientId: 'owner',
+          schema: BLOB_SCHEMA,
+          allowed: P1,
+          limits: { blobCacheMaxBytes: 1 },
+        });
+        const api = owner.api;
+        check(
+          api.executeStorageSql !== undefined &&
+            api.querySnapshot !== undefined &&
+            api.uploadBlob !== undefined &&
+            api.fetchBlob !== undefined &&
+            api.recreateWithSchema !== undefined,
+          'blob storage conformance surfaces are required',
+        );
+        const bytes = bytesOf('atomic stage');
+        if (state !== 'absent') {
+          await api.uploadBlob(bytes, {
+            mediaType: 'text/plain',
+            name: 'original',
           });
-          const api = owner.api;
-          check(
-            api.executeStorageSql !== undefined &&
-              api.querySnapshot !== undefined &&
-              api.uploadBlob !== undefined &&
-              api.fetchBlob !== undefined &&
-              api.recreateWithSchema !== undefined,
-            'blob storage conformance surfaces are required',
-          );
-          const bytes = bytesOf('atomic stage');
-          if (state !== 'absent') {
-            await api.uploadBlob(bytes, {
-              mediaType: 'text/plain',
-              name: 'original',
-            });
-            if (state === 'cached')
-              await api.executeStorageSql('DELETE FROM _syncular_blob_uploads');
-          }
-          const bodies = (
-            await api.querySnapshot('SELECT * FROM _syncular_blobs')
-          ).rows;
-          const pins = (
-            await api.querySnapshot('SELECT * FROM _syncular_blob_uploads')
-          ).rows;
-          if (fault === 'commit') {
-            await api.executeStorageSql('PRAGMA foreign_keys = ON');
-            await api.executeStorageSql(
-              'CREATE TABLE stage_parent(id INTEGER PRIMARY KEY)',
-            );
-            await api.executeStorageSql(
-              'CREATE TABLE stage_child(id INTEGER REFERENCES stage_parent(id) DEFERRABLE INITIALLY DEFERRED)',
-            );
-          }
+          if (state === 'cached')
+            await api.executeStorageSql('DELETE FROM _syncular_blob_uploads');
+        }
+        const bodies = (
+          await api.querySnapshot('SELECT * FROM _syncular_blobs')
+        ).rows;
+        const pins = (
+          await api.querySnapshot('SELECT * FROM _syncular_blob_uploads')
+        ).rows;
+        if (fault === 'commit') {
+          await api.executeStorageSql('PRAGMA foreign_keys = ON');
           await api.executeStorageSql(
-            fault === 'commit'
-              ? `CREATE TRIGGER fail_stage BEFORE INSERT ON _syncular_blob_uploads
+            'CREATE TABLE stage_parent(id INTEGER PRIMARY KEY)',
+          );
+          await api.executeStorageSql(
+            'CREATE TABLE stage_child(id INTEGER REFERENCES stage_parent(id) DEFERRABLE INITIALLY DEFERRED)',
+          );
+        }
+        await api.executeStorageSql(
+          fault === 'commit'
+            ? `CREATE TRIGGER fail_stage BEFORE INSERT ON _syncular_blob_uploads
              BEGIN INSERT INTO stage_child VALUES(1); END`
-              : `CREATE TRIGGER fail_stage BEFORE INSERT ON ${fault === 'body' ? '_syncular_blobs' : '_syncular_blob_uploads'}
+            : `CREATE TRIGGER fail_stage BEFORE INSERT ON ${fault === 'body' ? '_syncular_blobs' : '_syncular_blob_uploads'}
              BEGIN SELECT RAISE(ABORT, 'injected stage failure'); END`,
-          );
-          let failure: unknown;
-          try {
-            await api.uploadBlob(bytes, {
-              mediaType: 'application/octet-stream',
-              name: 'retry',
-            });
-          } catch (error) {
-            failure = error;
-          }
-          check(failure !== undefined, 'storage fault must reject staging');
-          check(
-            String(failure).includes(
-              fault === 'commit' ? 'FOREIGN KEY' : 'injected stage failure',
-            ),
-            'stage must surface the injected storage failure',
-          );
+        );
+        let failure: unknown;
+        try {
+          await api.uploadBlob(bytes, {
+            mediaType: 'application/octet-stream',
+            name: 'retry',
+          });
+        } catch (error) {
+          failure = error;
+        }
+        check(failure !== undefined, 'storage fault must reject staging');
+        check(
+          String(failure).includes(
+            fault === 'commit' ? 'FOREIGN KEY' : 'injected stage failure',
+          ),
+          'stage must surface the injected storage failure',
+        );
+        checkEqual(
+          (await api.querySnapshot('SELECT * FROM _syncular_blobs')).rows,
+          bodies,
+          'failed staging preserves body and metadata',
+        );
+        checkEqual(
+          (await api.querySnapshot('SELECT * FROM _syncular_blob_uploads'))
+            .rows,
+          pins,
+          'failed staging preserves upload pins',
+        );
+        if (fault === 'commit')
           checkEqual(
-            (await api.querySnapshot('SELECT * FROM _syncular_blobs')).rows,
-            bodies,
-            'failed staging preserves body and metadata',
+            (await api.querySnapshot('SELECT * FROM stage_child')).rows,
+            [],
+            'failed commit rolls back trigger side effects',
           );
-          checkEqual(
-            (await api.querySnapshot('SELECT * FROM _syncular_blob_uploads'))
-              .rows,
-            pins,
-            'failed staging preserves upload pins',
-          );
-          if (fault === 'commit')
-            checkEqual(
-              (await api.querySnapshot('SELECT * FROM stage_child')).rows,
-              [],
-              'failed commit rolls back trigger side effects',
-            );
-          await api.executeStorageSql('DROP TRIGGER fail_stage');
-          const reopened = await api.recreateWithSchema(BLOB_SCHEMA);
-          check(
-            reopened.querySnapshot !== undefined &&
-              reopened.uploadBlob !== undefined &&
-              reopened.fetchBlob !== undefined,
-            'recreated client must support blob conformance',
-          );
-          checkEqual(
-            (await reopened.querySnapshot('SELECT * FROM _syncular_blobs'))
-              .rows,
-            bodies,
-            'recreating the core preserves pre-failure bodies',
-          );
-          checkEqual(
-            (
-              await reopened.querySnapshot(
-                'SELECT * FROM _syncular_blob_uploads',
-              )
-            ).rows,
-            pins,
-            'recreating the core preserves pre-failure pins',
-          );
-          const ref = await reopened.uploadBlob(bytes);
-          checkEqual(
-            await reopened.uploadBlob(bytes),
-            ref,
-            'retry keeps the content address',
-          );
-          checkEqual(
-            (
-              await reopened.querySnapshot(
-                'SELECT count(*) AS n FROM _syncular_blobs',
-              )
-            ).rows,
-            [{ n: 1 }],
-            'retry creates exactly one body',
-          );
-          checkEqual(
-            (
-              await reopened.querySnapshot(
-                'SELECT count(*) AS n FROM _syncular_blob_uploads',
-              )
-            ).rows,
-            [{ n: 1 }],
-            'retry creates exactly one pin',
-          );
-          checkEqual(
-            decode(await reopened.fetchBlob(ref)),
-            'atomic stage',
-            'pinned bytes survive the cap',
-          );
-        },
-      }),
-    ),
+        await api.executeStorageSql('DROP TRIGGER fail_stage');
+        const reopened = await api.recreateWithSchema(BLOB_SCHEMA);
+        check(
+          reopened.querySnapshot !== undefined &&
+            reopened.uploadBlob !== undefined &&
+            reopened.fetchBlob !== undefined,
+          'recreated client must support blob conformance',
+        );
+        checkEqual(
+          (await reopened.querySnapshot('SELECT * FROM _syncular_blobs')).rows,
+          bodies,
+          'recreating the core preserves pre-failure bodies',
+        );
+        checkEqual(
+          (await reopened.querySnapshot('SELECT * FROM _syncular_blob_uploads'))
+            .rows,
+          pins,
+          'recreating the core preserves pre-failure pins',
+        );
+        const ref = await reopened.uploadBlob(bytes);
+        checkEqual(
+          await reopened.uploadBlob(bytes),
+          ref,
+          'retry keeps the content address',
+        );
+        checkEqual(
+          (
+            await reopened.querySnapshot(
+              'SELECT count(*) AS n FROM _syncular_blobs',
+            )
+          ).rows,
+          [{ n: 1 }],
+          'retry creates exactly one body',
+        );
+        checkEqual(
+          (
+            await reopened.querySnapshot(
+              'SELECT count(*) AS n FROM _syncular_blob_uploads',
+            )
+          ).rows,
+          [{ n: 1 }],
+          'retry creates exactly one pin',
+        );
+        checkEqual(
+          decode(await reopened.fetchBlob(ref)),
+          'atomic stage',
+          'pinned bytes survive the cap',
+        );
+      },
+    })),
   ),
   {
     name: 'blobs/older-local-layout-fails-loud',
